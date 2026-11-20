@@ -72,6 +72,11 @@ namespace Online
         std::string urlEncode(const std::string& value);
 
         void logMessage();
+        // API calls stay POST even without any parameter
+        bool isGetRequest() const     { return m_download_assets_request; }
+        // A limit on the whole transfer would cut off downloads to file
+        bool hasTransferTimeout() const
+                          { return !isGetRequest() && m_filename.empty(); }
     protected:
         /** Contains a filename if the data should be saved into a file
          *  instead of being kept in memory. Otherwise this is "". */
