@@ -441,21 +441,24 @@ void GEVulkanDrawCall::generate(GEVulkanDriver* vk)
             vk->getSkyBoxRenderer() : NULL);
     }
 
-    using ShaderNodes = std::pair<std::string, Nodes>;
-    using MeshBufferMaterial = std::pair<GESPMBuffer*, int>;
-    using ShaderNodesMeshBufferMaterial =
-        std::pair<ShaderNodes, MeshBufferMaterial>;
+    struct VisibleGroup
+    {
+        std::string m_sorting_key;
+        Nodes m_nodes;
+        GESPMBuffer* m_buffer;
+        int m_material_id;
+        float m_area;
+    };
 
-    std::vector<ShaderNodesMeshBufferMaterial> visible_nodes;
+    std::vector<VisibleGroup> visible_nodes;
     std::unordered_map<GESPMBuffer*, float> nodes_area;
     std::unordered_set<std::string> sorting_keys;
     for (auto& p : m_visible_nodes)
     {
         GESPMBuffer* mb = p.first.first;
-        if (nodes_area.find(mb) == nodes_area.end())
-            nodes_area[mb] = 0.0f;
         if (p.second.empty())
             continue;
+        float& buffer_area = nodes_area[mb];
         for (auto& q : p.second)
         {
             if (!q.second.empty())
@@ -463,7 +466,7 @@ void GEVulkanDrawCall::generate(GEVulkanDriver* vk)
                 irr::core::aabbox3df bb = mb->getBoundingBox();
                 q.second[0].first->getAbsoluteTransformation()
                     .transformBoxEx(bb);
-                nodes_area[mb] += bb.getArea() * (float)q.second.size();
+                buffer_area += bb.getArea() * (float)q.second.size();
             }
             else
                 continue;
@@ -500,15 +503,15 @@ void GEVulkanDrawCall::generate(GEVulkanDriver* vk)
                 m_graphics_pipelines[shader].m_settings;
             std::string sorting_key =
                 std::string(1, settings.m_drawing_priority) + shader;
-            visible_nodes.emplace_back(
-                std::make_pair(sorting_key, std::move(q.second)),
-                std::make_pair(mb, material_id));
             sorting_keys.insert(sorting_key);
+            visible_nodes.push_back({ std::move(sorting_key),
+                std::move(q.second), mb, material_id, 0.0f });
         }
     }
+    for (auto& group : visible_nodes)
+        group.m_area = nodes_area.at(group.m_buffer);
 
     generateDynamicSPM(vk);
-    nodes_area[NULL] = 0.0f;
     auto add_pipeline_if_missing = [&](const std::string& shader)
     {
         const PipelineSettings& settings =
@@ -517,8 +520,8 @@ void GEVulkanDrawCall::generate(GEVulkanDriver* vk)
             std::string(1, settings.m_drawing_priority) + shader;
         if (sorting_keys.insert(sorting_key).second)
         {
-            visible_nodes.emplace_back(
-                std::make_pair(sorting_key, Nodes()), MeshBufferMaterial());
+            visible_nodes.push_back({ std::move(sorting_key), Nodes(), NULL,
+                0, 0.0f });
         }
     };
     for (const auto& entry : m_rendered_dspm)
@@ -527,11 +530,9 @@ void GEVulkanDrawCall::generate(GEVulkanDriver* vk)
         m_static_batches->forEachShader(add_pipeline_if_missing);
 
     std::stable_sort(visible_nodes.begin(), visible_nodes.end(),
-        [&nodes_area](const ShaderNodesMeshBufferMaterial& a,
-            const ShaderNodesMeshBufferMaterial& b)
+        [](const VisibleGroup& left, const VisibleGroup& right)
         {
-            return nodes_area.at(a.second.first) <
-                nodes_area.at(b.second.first);
+            return left.m_area < right.m_area;
         });
 
     const bool bind_mesh_textures =
@@ -539,18 +540,16 @@ void GEVulkanDrawCall::generate(GEVulkanDriver* vk)
     if (!bind_mesh_textures)
     {
         std::stable_sort(visible_nodes.begin(), visible_nodes.end(),
-            [](const ShaderNodesMeshBufferMaterial& a,
-                const ShaderNodesMeshBufferMaterial& b)
+            [](const VisibleGroup& left, const VisibleGroup& right)
             {
-                return a.second.second < b.second.second;
+                return left.m_material_id < right.m_material_id;
             });
     }
 
     std::stable_sort(visible_nodes.begin(), visible_nodes.end(),
-        [](const ShaderNodesMeshBufferMaterial& a,
-            const ShaderNodesMeshBufferMaterial& b)
+        [](const VisibleGroup& left, const VisibleGroup& right)
         {
-            return a.first.first < b.first.first;
+            return left.m_sorting_key < right.m_sorting_key;
         });
 
     if (m_texture_descriptor_set_layout.expired() ||
@@ -563,9 +562,9 @@ void GEVulkanDrawCall::generate(GEVulkanDriver* vk)
 
     if (m_visible_nodes.empty())
     {
-        for (auto& p : visible_nodes)
+        for (auto& group : visible_nodes)
         {
-            std::string cur_shader = p.first.first.substr(1);
+            std::string cur_shader = group.m_sorting_key.substr(1);
             VkDrawIndexedIndirectCommand cmd = {};
             m_cmds.push_back({ cmd, cur_shader, NULL, -1, -1 });
         }
@@ -603,25 +602,25 @@ start:
     size_t instance_offset = 0;
     const uint8_t* instance_start_ptr = mapped_addr;
     std::unordered_map<uint32_t, int> offset_map;
-    for (auto& p : visible_nodes)
+    for (auto& group : visible_nodes)
     {
         VkDrawIndexedIndirectCommand cmd = {};
-        std::string cur_shader = p.first.first.substr(1);
-        if (p.first.second.empty())
+        std::string cur_shader = group.m_sorting_key.substr(1);
+        if (group.m_nodes.empty())
         {
             m_cmds.push_back({ cmd, cur_shader, NULL, -1, -1 });
             continue;
         }
-        GESPMBuffer* mb = p.second.first;
-        int material_id = p.second.second;
-        unsigned visible_count = p.first.second.size();
+        GESPMBuffer* mb = group.m_buffer;
+        int material_id = group.m_material_id;
+        unsigned visible_count = group.m_nodes.size();
         InstanceKey key;
         key.m_nodes.reserve(visible_count);
         key.m_instance_count = visible_count;
         key.m_first_instance = accumulated_instance;
         key.m_hue_change = false;
         bool skip_instance_key = false;
-        for (auto& q : p.first.second)
+        for (auto& q : group.m_nodes)
         {
             if (!draw_id_mat_lookup)
             {
@@ -651,7 +650,7 @@ start:
         if (!skip_instance_key)
         {
             it = std::find_if(cur_key.begin(), cur_key.end(),
-                [key](const InstanceKey& k)
+                [&key](const InstanceKey& k)
                 {
                     return k.m_nodes == key.m_nodes &&
                         k.m_instance_count == key.m_instance_count &&
@@ -660,7 +659,7 @@ start:
         }
         const PipelineSettings& settings =
             m_graphics_pipelines[cur_shader].m_settings;
-        for (auto& q : p.first.second)
+        for (auto& q : group.m_nodes)
         {
             irr::scene::ISceneNode* node = q.first;
             if (skip_instance_key || it == cur_key.end())
@@ -717,7 +716,7 @@ start:
         m_cmds.push_back({ cmd, cur_shader, mb, material_id,
             use_base_vertex ? -1 : offset_map[cmd.firstInstance] });
         if (!skip_instance_key && it == cur_key.end())
-             cur_key.push_back(key);
+            cur_key.push_back(std::move(key));
     }
 
     size_t object_data_padded_size = written_size;
