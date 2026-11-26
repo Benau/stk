@@ -320,8 +320,8 @@ bool GEVulkanStaticDrawSource::createBuffer(const void* sources,
     memcpy(mapped, sources, sources_size);
     memset(mapped + sources_size, 0, m_commands_offset - sources_size);
     memcpy(mapped + m_commands_offset, commands, commands_size);
-    vmaUnmapMemory(vk->getVmaAllocator(), staging_memory);
     vmaFlushAllocation(vk->getVmaAllocator(), staging_memory, 0, size);
+    vmaUnmapMemory(vk->getVmaAllocator(), staging_memory);
 
     // The commands are copied to the destination of each view before the
     // dispatch, so the sources and the templates never change

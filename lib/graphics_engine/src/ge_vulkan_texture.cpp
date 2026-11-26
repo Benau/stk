@@ -232,9 +232,9 @@ bool GEVulkanTexture::createTextureImage(uint8_t* texture_data,
     }
     else
         memcpy(data, texture_data, image_size);
-    vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
     vmaFlushAllocation(m_vk->getVmaAllocator(),
         staging_buffer_allocation, 0, image_total_size);
+    vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
 
     success = createImage(VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -741,9 +741,9 @@ void GEVulkanTexture::updateTexture(void* data, video::ECOLOR_FORMAT format,
             vmaMapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation,
                 &mapped_data);
             memcpy(mapped_data, data, (size_t)(image_size));
-            vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
             vmaFlushAllocation(m_vk->getVmaAllocator(),
                 staging_buffer_allocation, 0, image_size);
+            vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
         }
     }
     else
@@ -765,9 +765,9 @@ void GEVulkanTexture::updateTexture(void* data, video::ECOLOR_FORMAT format,
             vmaMapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation,
                 &mapped_data);
             memcpy(mapped_data, image_data.data(), (size_t)(image_size));
-            vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
             vmaFlushAllocation(m_vk->getVmaAllocator(),
                 staging_buffer_allocation, 0, image_size);
+            vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
         }
         else if (format == video::ECF_A8R8G8B8)
         {
@@ -788,9 +788,9 @@ void GEVulkanTexture::updateTexture(void* data, video::ECOLOR_FORMAT format,
             vmaMapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation,
                 &mapped_data);
             memcpy(mapped_data, u8_data, (size_t)(image_size));
-            vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
             vmaFlushAllocation(m_vk->getVmaAllocator(),
                 staging_buffer_allocation, 0, image_size);
+            vmaUnmapMemory(m_vk->getVmaAllocator(), staging_buffer_allocation);
         }
     }
 

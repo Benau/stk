@@ -90,9 +90,9 @@ GEVulkanArrayTexture::ThreadLoader::~ThreadLoader()
             mapped += level.m_size;
         }
     }
-    vmaUnmapMemory(vk->getVmaAllocator(), staging_buffer_allocation);
     vmaFlushAllocation(vk->getVmaAllocator(), staging_buffer_allocation, 0,
         image_total_size);
+    vmaUnmapMemory(vk->getVmaAllocator(), staging_buffer_allocation);
 
     if (!m_texture->createImage(usage_flags))
         goto destroy;
