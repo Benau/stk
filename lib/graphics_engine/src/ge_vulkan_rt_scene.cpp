@@ -604,8 +604,8 @@ bool GEVulkanRTScene::createDeviceBuffer(const void* data, VkDeviceSize size,
         return false;
     }
     memcpy(mapped, data, (size_t)size);
-    vmaUnmapMemory(m_vk->getVmaAllocator(), staging_memory);
     vmaFlushAllocation(m_vk->getVmaAllocator(), staging_memory, 0, size);
+    vmaUnmapMemory(m_vk->getVmaAllocator(), staging_memory);
 
     VmaAllocationCreateInfo local_info = {};
     local_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;

@@ -71,8 +71,8 @@ void GESPMBuffer::createVertexIndexBuffer()
         }
     }
 
-    vmaUnmapMemory(vk->getVmaAllocator(), staging_memory);
     vmaFlushAllocation(vk->getVmaAllocator(), staging_memory, 0, total_size);
+    vmaUnmapMemory(vk->getVmaAllocator(), staging_memory);
 
     VmaAllocationCreateInfo local_create_info = {};
     local_create_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
