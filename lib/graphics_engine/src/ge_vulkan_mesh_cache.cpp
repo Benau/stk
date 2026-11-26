@@ -178,8 +178,8 @@ void GEVulkanMeshCache::updateCache()
     }
 #endif
 
-    vmaUnmapMemory(m_vk->getVmaAllocator(), staging_memory);
     vmaFlushAllocation(m_vk->getVmaAllocator(), staging_memory, 0, offset);
+    vmaUnmapMemory(m_vk->getVmaAllocator(), staging_memory);
 
     VmaAllocationCreateInfo local_create_info = {};
     local_create_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
