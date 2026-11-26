@@ -3468,7 +3468,8 @@ void GEVulkanDriver::insertBufferBarrier(VkCommandBuffer cmd,
         VkMemoryBarrier barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+            VK_ACCESS_UNIFORM_READ_BIT;
         if (has_indirect)
         {
             barrier.dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
