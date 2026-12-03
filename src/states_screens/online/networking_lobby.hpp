@@ -46,6 +46,7 @@ namespace irr
 {
     namespace gui
     {
+        class IGUIStaticText;
         class STKModifiedSpriteBank;
     }
 }
@@ -73,14 +74,15 @@ private:
     std::map<std::string, LobbyPlayer> m_player_names;
     std::shared_ptr<Server> m_joined_server;
 
-    std::vector<gui::GlyphLayout> m_server_info;
-    int m_server_info_height, m_header_text_width;
+    int m_header_text_width;
     
     // Chat scrollbar support
     irr::gui::IGUIScrollBar* m_chat_scrollbar;
+    irr::gui::IGUIStaticText* m_chat_text;
     s32 m_chat_scroll_pos;
     bool m_chat_auto_scroll;
     std::vector<gui::GlyphLayout> m_server_info_full; // Full chat history (not trimmed)
+    std::vector<size_t> m_chat_line_ends;
 
     core::stringw m_start_text, m_ready_text, m_live_join_text,
         m_configuration_text, m_spectate_text, m_install_addon_text,
@@ -120,6 +122,10 @@ private:
     virtual void onTextUpdated() OVERRIDE {}
     virtual bool onEnterPressed(const irr::core::stringw& text) OVERRIDE;
     void updatePlayerPings();
+    s32 getChatTextWidth() const;
+    void indexChatLines(size_t start);
+    void rewrapChatHistory();
+    void updateChatText(bool refresh_glyphs);
 
 public:
 
@@ -172,7 +178,6 @@ public:
     bool isChatAtBottom() const;
     void scrollChatToBottom();
     bool handleChatScrollEvent(const irr::SEvent& event);
-    void filterGlyphLayoutsForScroll();
 };   // class NetworkingLobby
 
 #endif
