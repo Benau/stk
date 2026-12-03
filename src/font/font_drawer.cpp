@@ -87,6 +87,8 @@ void FontDrawer::addGlyph(video::ITexture* texture,
                           const core::rect<s32>* clip_rect,
                           const video::SColor* color)
 {
+    core::rect<s32> clip_storage;
+    clip_rect = applyGUIClip(clip_rect, clip_storage);
     if (clip_rect)
         g_clip.reset(new core::rect<s32>(*clip_rect));
     else

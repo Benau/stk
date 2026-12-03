@@ -2340,8 +2340,9 @@ void Skin::renderSections(PtrVector<Widget>* within_vector)
                 draw2DImage(tex, r1, r2,
                                                           0, 0, /*alpha*/false);
             }
-            else
+            else if (!widget.isScrollContainer())
             {
+                // (section backgrounds don't scroll, so not drawn in there)
                 renderSections( &widget.m_children );
             }
         }

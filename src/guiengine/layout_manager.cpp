@@ -440,6 +440,23 @@ void LayoutManager::doCalculateLayout(PtrVector<Widget>& widgets, AbstractTopLev
 {
     const unsigned short widgets_amount = widgets.size();
 
+    // A container that scrolls its children lays them out in a virtual area
+    // (as tall as their content); its real size is restored afterwards
+    int real_w = 0, real_h = 0;
+    bool virtual_area = false;
+    if (parent != NULL)
+    {
+        int w = parent->m_w, h = parent->m_h;
+        if (parent->getChildrenLayoutSize(&w, &h))
+        {
+            real_w = parent->m_w;
+            real_h = parent->m_h;
+            parent->m_w = w;
+            parent->m_h = h;
+            virtual_area = true;
+        }
+    }
+
     for (int n=0; n<widgets_amount; n++)
     {
         applyCoords(widgets.get(n), topLevelContainer, parent);
@@ -765,6 +782,12 @@ void LayoutManager::doCalculateLayout(PtrVector<Widget>& widgets, AbstractTopLev
         } // next widget
 
     } while(false);
+
+    if (virtual_area)
+    {
+        parent->m_w = real_w;
+        parent->m_h = real_h;
+    }
 
     // ----- also deal with containers' children
     for (int n=0; n<widgets_amount; n++)

@@ -48,9 +48,6 @@ CustomVideoSettingsDialog::CustomVideoSettingsDialog(const float w, const float 
         ModalDialog(w, h)
 {
     loadFromFile("custom_video_settings.stkgui");
-    getWidget<RibbonWidget>("settings_tabs")->select("tab_lighting",
-        PLAYER_ID_GAME_MASTER);
-    showTab("tab_lighting");
     updateActivation();
 }
 
@@ -258,22 +255,6 @@ int CustomVideoSettingsDialog::getReflectionLevel(const std::string& name,
 
 // -----------------------------------------------------------------------------
 
-void CustomVideoSettingsDialog::showTab(const std::string& tab)
-{
-    // The pages are on top of each other in the dialog, a widget which is not
-    // visible can't be focused or clicked (EventHandler skips them)
-    const char* pages[][2] =
-    {
-        { "tab_lighting", "page_lighting" },
-        { "tab_effects",  "page_effects"  },
-        { "tab_quality",  "page_quality"  },
-    };
-    for (auto& page : pages)
-        getWidget(page[1])->setVisible(tab == page[0]);
-}   // showTab
-
-// -----------------------------------------------------------------------------
-
 GUIEngine::EventPropagation CustomVideoSettingsDialog::processEvent(const std::string& eventSource)
 {
 #ifndef SERVER_ONLY
@@ -302,12 +283,6 @@ GUIEngine::EventPropagation CustomVideoSettingsDialog::processEvent(const std::s
             getReflectionLevel("water_reflection",
             UserConfigParams::m_water_reflection));
         updateActivation();
-    }
-    if (eventSource == "settings_tabs")
-    {
-        showTab(getWidget<RibbonWidget>("settings_tabs")->
-            getSelectionIDString(PLAYER_ID_GAME_MASTER));
-        return GUIEngine::EVENT_BLOCK;
     }
     if (eventSource == "buttons")
     {
