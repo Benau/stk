@@ -30,6 +30,20 @@
 
 void preloadShaders();
 
+/** Pushes a rectangle that clips everything drawn with the 2D functions below
+ *  (and the text of FontDrawer) until the matching popGUIClip(), on top of the
+ *  clip rectangle each call may give. Calls nest: the clip is the intersection
+ *  of all pushed rectangles. Used by GUIEngine::ScrollContainerWidget, since
+ *  the skin draws most widgets without any clip rectangle. */
+void pushGUIClip(const irr::core::rect<irr::s32>& clip);
+void popGUIClip();
+
+/** Returns 'clip' combined with the pushed GUI clip (stored in 'storage'),
+ *  or 'clip' itself if nothing was pushed. */
+const irr::core::rect<irr::s32>* applyGUIClip(
+                                   const irr::core::rect<irr::s32>* clip,
+                                   irr::core::rect<irr::s32>& storage);
+
 void draw2DImageFromRTT(GLuint texture, size_t texture_w, size_t texture_h,
                         const irr::core::rect<irr::s32>& destRect,
                         const irr::core::rect<irr::s32>& sourceRect,
