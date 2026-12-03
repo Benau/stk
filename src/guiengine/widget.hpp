@@ -163,6 +163,7 @@ namespace GUIEngine
         friend class LayoutManager;
         friend class ModalDialog;
         friend class AbstractTopLevelContainer;
+        friend class ScrollContainerWidget;
 
         /** Used during loading, by the layout engine. After layout is done this is not read anymore. */
         int m_absolute_x, m_absolute_y, m_absolute_w, m_absolute_h;
@@ -739,6 +740,15 @@ namespace GUIEngine
         /** Gets called when the widget is active and got clicked. (Only works for button widgets for now.) */
         virtual EventPropagation onClick()  { return EVENT_LET; }
         virtual irr::core::dimension2di getDimension() const { return irr::core::dimension2di(m_w, m_h); }
+
+        /** True for containers that scroll their children (ScrollContainerWidget).
+         *  Skin::renderSections does not draw section backgrounds inside them. */
+        virtual bool isScrollContainer() const { return false; }
+
+        /** Used by the layout manager. A container that scrolls its children
+         *  returns true and the size of the (possibly taller) virtual area in
+         *  which its children must be laid out; the widget keeps its own size. */
+        virtual bool getChildrenLayoutSize(int* width, int* height) const { return false; }
     };
 
 

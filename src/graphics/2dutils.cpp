@@ -18,6 +18,8 @@
 #ifndef SERVER_ONLY
 #include "graphics/2dutils.hpp"
 
+#include <vector>
+
 #include "graphics/central_settings.hpp"
 #include "graphics/glwrap.hpp"
 #include "graphics/irr_driver.hpp"
@@ -228,12 +230,42 @@ static void getSize(unsigned texture_width, unsigned texture_height,
 }   // getSize
 
 // ----------------------------------------------------------------------------
+static std::vector<core::rect<s32> > g_gui_clips;
+
+void pushGUIClip(const core::rect<s32>& clip)
+{
+    core::rect<s32> r = clip;
+    if (!g_gui_clips.empty())
+        r.clipAgainst(g_gui_clips.back());   // always the intersection
+    g_gui_clips.push_back(r);
+}   // pushGUIClip
+
+void popGUIClip()
+{
+    if (!g_gui_clips.empty())
+        g_gui_clips.pop_back();
+}   // popGUIClip
+
+const core::rect<s32>* applyGUIClip(const core::rect<s32>* clip,
+                                    core::rect<s32>& storage)
+{
+    if (g_gui_clips.empty())
+        return clip;
+    storage = g_gui_clips.back();
+    if (clip)
+        storage.clipAgainst(*clip);
+    return &storage;
+}   // applyGUIClip
+
+// ----------------------------------------------------------------------------
 void draw2DImage(const video::ITexture* texture,
                  const core::rect<s32>& destRect,
                  const core::rect<s32>& sourceRect,
                  const core::rect<s32>* clip_rect,
                  const video::SColor &colors, bool use_alpha_channel_of_texture)
 {
+    core::rect<s32> clip_storage;
+    clip_rect = applyGUIClip(clip_rect, clip_storage);
     if (!CVS->isGLSL())
     {
         video::SColor duplicatedArray[4] = { colors, colors, colors, colors };
@@ -340,6 +372,8 @@ void draw2DImage(const video::ITexture* texture,
                  const video::SColor* const colors,
                  bool use_alpha_channel_of_texture)
 {
+    core::rect<s32> clip_storage;
+    clip_rect = applyGUIClip(clip_rect, clip_storage);
     if (!CVS->isGLSL())
     {
         irr_driver->getVideoDriver()->draw2DImage(texture, destRect, sourceRect,
@@ -517,6 +551,8 @@ void draw2DVertexPrimitiveList(video::ITexture *tex, const void* vertices,
 void GL32_draw2DRectangle(video::SColor color, const core::rect<s32>& position,
                           const core::rect<s32>* clip)
 {
+    core::rect<s32> clip_storage;
+    clip = applyGUIClip(clip, clip_storage);
 
     if (!CVS->isGLSL())
     {

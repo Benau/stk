@@ -31,6 +31,7 @@
 #include "guiengine/widget.hpp"
 #include "guiengine/widgets/list_widget.hpp"
 #include "guiengine/widgets/ribbon_widget.hpp"
+#include "guiengine/widgets/scroll_container_widget.hpp"
 #include "guiengine/widgets/spinner_widget.hpp"
 #ifdef MOBILE_STK
 #include "guiengine/widgets/text_box_widget.hpp"
@@ -103,6 +104,11 @@ bool EventHandler::OnEvent (const SEvent &event)
         GUIEngine::TextBoxWidget::handleFocusedPasteTipMouse(event.MouseInput))
         return true;
 #endif
+
+    // Lets scroll containers see drags that start on their children
+    if (event.EventType == EET_MOUSE_INPUT_EVENT &&
+        ScrollContainerWidget::peekMouseEvent(event))
+        return true;
 
     // TO DEBUG HATS (when you don't actually have a hat)
     /*
