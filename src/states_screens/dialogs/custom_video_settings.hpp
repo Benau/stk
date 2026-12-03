@@ -52,8 +52,6 @@ private:
      *  config_level is the one kept when the OpenGL spinner is on. */
     int getReflectionLevel(const std::string& name, int config_level);
 
-    /** Shows the page (div) of the tab, hides the others. */
-    void showTab(const std::string& tab);
 public:
     /**
      * Creates a modal dialog with given percentage of screen width and height

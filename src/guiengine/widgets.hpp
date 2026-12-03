@@ -31,3 +31,4 @@
 #include "guiengine/widgets/label_widget.hpp"
 #include "guiengine/widgets/check_box_widget.hpp"
 #include "guiengine/widgets/rating_bar_widget.hpp"
+#include "guiengine/widgets/scroll_container_widget.hpp"
