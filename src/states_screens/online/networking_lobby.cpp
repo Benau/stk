@@ -81,7 +81,6 @@ using namespace GUIEngine;
 // ----------------------------------------------------------------------------
 NetworkingLobby::NetworkingLobby() : Screen("online/networking_lobby.stkgui")
 {
-    m_server_info_height = 0;
     m_header_text_width = 0;
 
     m_back_widget = NULL;
@@ -101,6 +100,7 @@ NetworkingLobby::NetworkingLobby() : Screen("online/networking_lobby.stkgui")
     
     // Chat scrollbar initialization
     m_chat_scrollbar = NULL;
+    m_chat_text = NULL;
     m_chat_scroll_pos = 0;
     m_chat_auto_scroll = true;
 
@@ -168,9 +168,6 @@ void NetworkingLobby::loadedFromFile()
 
     m_icon_bank->setScale(1.0f / 96.0f);
     m_icon_bank->setTargetIconSize(128, 128);
-    
-    // Initialize chat scrollbar after text bubble is loaded
-    initChatScrollbar();
 }   // loadedFromFile
 
 // ---------------------------------------------------------------------------
@@ -217,7 +214,6 @@ void NetworkingLobby::init()
     m_install_addon_text = _("Install addon");
 
     setHeader(m_header_text);
-    m_server_info_height = GUIEngine::getFont()->getDimension(L"X").Height;
     m_start_button->setVisible(false);
     m_config_button->setVisible(false);
     m_state = LS_CONNECTING;
@@ -274,34 +270,18 @@ void NetworkingLobby::init()
         }
     }
 #ifndef SERVER_ONLY
-    if (m_text_bubble && !m_chat_scrollbar)
-    {
-        initChatScrollbar();
-        // Force chat to scroll to bottom when the peer/player enter in the server
-        scrollChatToBottom();
-    }
-    
-    // If we have chat content, restore scroll position (scroll to bottom if auto-scroll enabled)
-    // This handles both new scrollbar creation and existing scrollbar restoration
-    // This is called when returning from a game, so we want to preserve chat history
-    if (m_chat_scrollbar && !m_server_info_full.empty())
-    {
-        // Re-break layouts with current dimensions (in case window was resized)
-        updateChatScrollbar();
-        // Always scroll to bottom when returning from game (auto-scroll enabled)
-        m_chat_auto_scroll = true;
-        scrollChatToBottom();
-    }
-    // If scrollbar exists but we have no content, ensure it's hidden
-    else if (m_chat_scrollbar && m_server_info_full.empty())
-    {
-        m_chat_scrollbar->setVisible(false);
-        m_chat_scroll_pos = 0;
-        m_chat_auto_scroll = true;
-    }
-    
     gui::IGUIStaticText* st =
         m_text_bubble->getIrrlichtElement<gui::IGUIStaticText>();
+    m_chat_text = GUIEngine::getGUIEnv()->addStaticText(L"", core::recti(),
+        false, false, st);
+    m_chat_text->setSubElement(true);
+    m_chat_text->setUseGlyphLayoutsOnly(true);
+    m_chat_text->setVisible(false);
+
+    initChatScrollbar();
+    m_chat_auto_scroll = true;
+    rewrapChatHistory();
+    updateServerInfos();
 
     delete m_swipe;
     m_swipe = NULL;
@@ -359,6 +339,10 @@ void NetworkingLobby::init()
         if (mouse.Event == EMIE_LMOUSE_LEFT_UP)
         {
             EventHandler::get()->releaseMouse(text);
+            if (lobby->m_chat_text->isVisible())
+                text = lobby->m_chat_text;
+            if (!text->isPointInside(core::position2di(mouse.X, mouse.Y)))
+                return false;
 
             std::shared_ptr<std::u32string> s;
             int glyph_idx = -1;
@@ -435,10 +419,6 @@ handle_player_message_copy:
 void NetworkingLobby::addMoreServerInfo(core::stringw info)
 {
 #ifndef SERVER_ONLY
-    // Reserve space for scrollbar when breaking layouts
-    s32 scrollbar_width = getChatScrollbarWidth();
-    const unsigned box_width = core::max_(1u,
-        (unsigned)core::max_(1, (s32)m_text_bubble->getDimension().Width - scrollbar_width));
     std::vector<GlyphLayout> cur_info;
     font_manager->initGlyphLayouts(info, cur_info, gui::SF_DISABLE_CACHE |
         gui::SF_ENABLE_CLUSTER_TEST);
@@ -500,42 +480,19 @@ void NetworkingLobby::addMoreServerInfo(core::stringw info)
 
 break_glyph_layouts:
     gui::IGUIFont* font = GUIEngine::getFont();
-    gui::breakGlyphLayouts(cur_info, box_width,
+    gui::breakGlyphLayouts(cur_info, getChatTextWidth(),
         font->getInverseShaping(), font->getScale());
     
     // Add to full history (for scrolling)
+    const size_t start = m_server_info_full.size();
     m_server_info_full.insert(m_server_info_full.end(), cur_info.begin(),
         cur_info.end());
     gui::GlyphLayout new_line = { 0 };
     new_line.flags = gui::GLF_NEWLINE;
     m_server_info_full.push_back(new_line);
-    
-    // Check if we should auto-scroll BEFORE updating scrollbar
-    // (we need to check the old position before new content is added)
-    bool was_at_bottom = isChatAtBottom();
-    
-    // Update scrollbar with new content (only if scrollbar exists)
+    indexChatLines(start);
     if (m_chat_scrollbar)
-    {
-        updateChatScrollbar();
-        
-        // If auto-scroll is enabled and we were at bottom, scroll to bottom
-        // This must happen AFTER updateChatScrollbar() so the max is updated
-        if (m_chat_auto_scroll && was_at_bottom)
-        {
-            scrollChatToBottom();
-        }
-        else
-        {
-            // Maintain the current scroll position, clamp to valid range
-            s32 max_pos = m_chat_scrollbar->getMax();
-            m_chat_scroll_pos = core::clamp(m_chat_scroll_pos, 0, max_pos);
-            m_chat_scrollbar->setPos(m_chat_scroll_pos);
-        }
-    }
-    
-    filterGlyphLayoutsForScroll();
-    
+        m_chat_auto_scroll = isChatAtBottom();
     updateServerInfos();
 #endif
 }   // addMoreServerInfo
@@ -552,24 +509,13 @@ void NetworkingLobby::onResize()
         relative_pos = (float)m_chat_scroll_pos / (float)m_chat_scrollbar->getMax();
     }
     
-    // Reserve space for scrollbar when breaking layouts
-    s32 scrollbar_width = getChatScrollbarWidth();
-    const unsigned box_width = core::max_(1u,
-        (unsigned)core::max_(1, (s32)m_text_bubble->getDimension().Width - scrollbar_width));
-    gui::IGUIFont* font = GUIEngine::getFont();
-    
-    if (!font || font->getHeightPerLine() <= 0)
-        return;
-    
-    // Re-break full history with new width
-    gui::breakGlyphLayouts(m_server_info_full, box_width,
-        font->getInverseShaping(), font->getScale());
+    rewrapChatHistory();
     
     // Update scrollbar with new dimensions
     updateChatScrollbar();
     
     // Restore relative scroll position
-    if (m_chat_scrollbar && m_chat_scrollbar->getMax() > 0)
+    if (m_chat_scrollbar && !m_chat_auto_scroll)
     {
         m_chat_scroll_pos = (s32)(relative_pos * m_chat_scrollbar->getMax());
         m_chat_scrollbar->setPos(m_chat_scroll_pos);
@@ -579,8 +525,7 @@ void NetworkingLobby::onResize()
     if (m_chat_scrollbar && m_text_bubble && m_text_bubble->getIrrlichtElement())
     {
         irr::core::rect<s32> text_rect = m_text_bubble->getIrrlichtElement()->getAbsolutePosition();
-        irr::gui::IGUISkin* skin = GUIEngine::getGUIEnv()->getSkin();
-        s32 scrollbar_width = skin ? skin->getSize(irr::gui::EGDS_SCROLLBAR_SIZE) : 20;
+        s32 scrollbar_width = getChatScrollbarWidth();
         
         irr::core::rect<s32> scrollbar_rect(
             text_rect.LowerRightCorner.X - scrollbar_width,
@@ -591,9 +536,7 @@ void NetworkingLobby::onResize()
         m_chat_scrollbar->setRelativePosition(scrollbar_rect);
     }
     
-    // Filter glyph layouts for current scroll position
-    filterGlyphLayoutsForScroll();
-    updateServerInfos();
+    updateChatText(true);
 
     int header_text_width =
         GUIEngine::getTitleFont()->getDimension(m_header_text.c_str()).Width;
@@ -614,19 +557,13 @@ void NetworkingLobby::onResize()
 void NetworkingLobby::updateServerInfos()
 {
 #ifndef SERVER_ONLY
-    if (GUIEngine::getCurrentScreen() != this)
+    if (GUIEngine::getCurrentScreen() != this || !m_chat_text)
         return;
 
-    gui::IGUIStaticText* st =
-        m_text_bubble->getIrrlichtElement<gui::IGUIStaticText>();
-    st->setUseGlyphLayoutsOnly(true);
-    st->setGlyphLayouts(m_server_info);
-    
-    // Update scrollbar position
-    if (m_chat_scrollbar)
-    {
-        updateChatScrollbar();
-    }
+    updateChatScrollbar();
+    m_text_bubble->setText(L"", false);
+    m_chat_text->setVisible(true);
+    updateChatText(true);
 #endif
 }   // updateServerInfos
 
@@ -638,104 +575,67 @@ s32 NetworkingLobby::getChatScrollbarWidth() const
 }   // getChatScrollbarWidth
 
 // ----------------------------------------------------------------------------
-void NetworkingLobby::filterGlyphLayoutsForScroll()
+s32 NetworkingLobby::getChatTextWidth() const
+{
+    return std::max(1,
+        m_text_bubble->getDimension().Width - getChatScrollbarWidth());
+}   // getChatTextWidth
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::indexChatLines(size_t start)
+{
+    for (size_t index = start; index < m_server_info_full.size(); index++)
+    {
+        if (m_server_info_full[index].flags & gui::GLF_NEWLINE)
+            m_chat_line_ends.push_back(index);
+    }
+}   // indexChatLines
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::rewrapChatHistory()
 {
 #ifndef SERVER_ONLY
-    if (!m_text_bubble || !m_chat_scrollbar || m_server_info_full.empty())
-    {
-        m_server_info.clear();
-        return;
-    }
-    
     gui::IGUIFont* font = GUIEngine::getFont();
-    if (!font)
-    {
-        m_server_info.clear();
-        return;
-    }
-    
-    // Reserve space for scrollbar when breaking layouts
-    s32 scrollbar_width = getChatScrollbarWidth();
-    const unsigned box_width = core::max_(1u,
-        (unsigned)core::max_(1, (s32)m_text_bubble->getDimension().Width - scrollbar_width));
-    const float box_height = m_text_bubble->getDimension().Height;
-    s32 line_height = font->getHeightPerLine();
-    
-    if (box_height <= 0.0f || line_height <= 0)
-    {
-        m_server_info.clear();
-        return;
-    }
-    
-    s32 scroll_offset = m_chat_scroll_pos;
-    
-    std::vector<gui::GlyphLayout> temp_layouts = m_server_info_full;
-    gui::breakGlyphLayouts(temp_layouts, box_width,
+    gui::breakGlyphLayouts(m_server_info_full, getChatTextWidth(),
         font->getInverseShaping(), font->getScale());
-    
-    // Group glyphs by line (lines end with NEWLINE flag)
-    struct LineInfo {
-        size_t start_idx;
-        size_t end_idx;  // inclusive
-        s32 line_top;
-        s32 line_bottom;
-    };
-    std::vector<LineInfo> lines;
-    s32 current_height = 0;
-    size_t line_start = 0;
-    
-    for (size_t i = 0; i < temp_layouts.size(); i++)
-    {
-        if ((temp_layouts[i].flags & gui::GLF_NEWLINE) != 0)
-        {
-            // End of line
-            LineInfo line;
-            line.start_idx = line_start;
-            line.end_idx = i;  // inclusive
-            line.line_top = current_height;
-            line.line_bottom = current_height + line_height;
-            lines.push_back(line);
-            
-            current_height = line.line_bottom;
-            line_start = i + 1;
-        }
-    }
-    
-    // If there's content after the last newline, add it as a line
-    if (line_start < temp_layouts.size())
-    {
-        LineInfo line;
-        line.start_idx = line_start;
-        line.end_idx = temp_layouts.size() - 1;
-        line.line_top = current_height;
-        line.line_bottom = current_height + line_height;
-        lines.push_back(line);
-    }
-    
-    // Find visible lines based on scroll offset
-    m_server_info.clear();
-    s32 visible_top = scroll_offset;
-    s32 visible_bottom = scroll_offset + (s32)box_height;
-    
-    for (const LineInfo& line : lines)
-    {
-        // Check if line overlaps with visible area
-        if (line.line_bottom > visible_top && line.line_top < visible_bottom)
-        {
-            // Include all glyphs for this line
-            for (size_t j = line.start_idx; j <= line.end_idx; j++)
-            {
-                m_server_info.push_back(temp_layouts[j]);
-            }
-        }
-        // If we've passed the visible area, we can stop
-        else if (line.line_top >= visible_bottom)
-        {
-            break;
-        }
-    }
+    m_chat_line_ends.clear();
+    indexChatLines(0);
 #endif
-}   // filterGlyphLayoutsForScroll
+}   // rewrapChatHistory
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::updateChatText(bool refresh_glyphs)
+{
+#ifndef SERVER_ONLY
+    if (!m_chat_text || !m_chat_text->isVisible())
+        return;
+    gui::IGUIFont* font = m_chat_text->getActiveFont();
+    const s32 line_height = font->getHeightPerLine();
+    const s32 height = m_text_bubble->getDimension().Height;
+    if (line_height <= 0 || height <= 0 || m_chat_line_ends.empty())
+    {
+        m_chat_text->clearGlyphLayouts();
+        return;
+    }
+    const size_t first = m_chat_scroll_pos / line_height;
+    const size_t viewport_lines = (height + line_height - 1) / line_height;
+    const size_t count = std::min(viewport_lines + 1,
+        m_chat_line_ends.size() - first);
+    if (refresh_glyphs)
+    {
+        const size_t begin = first == 0 ? 0 : m_chat_line_ends[first - 1] + 1;
+        const size_t end = m_chat_line_ends[first + count - 1];
+        std::vector<gui::GlyphLayout> visible(m_server_info_full.begin() + begin,
+            m_server_info_full.begin() + end);
+        m_chat_text->setGlyphLayouts(visible);
+    }
+    const s32 top = -(m_chat_scroll_pos % line_height);
+    const float natural_line_height = font->getFaceFontMaxHeight() * font->getScale();
+    const s32 content_height = (s32)std::ceil(count * natural_line_height);
+    m_chat_text->setRelativePosition(core::recti(0, top, getChatTextWidth(),
+        top + content_height));
+#endif
+}   // updateChatText
 
 // ----------------------------------------------------------------------------
 void NetworkingLobby::onUpdate(float delta)
@@ -786,11 +686,7 @@ void NetworkingLobby::onUpdate(float delta)
     {
         s32 current_pos = m_chat_scrollbar->getPos();
         if (current_pos != m_chat_scroll_pos)
-        {
-            m_chat_scroll_pos = current_pos;
-            m_chat_auto_scroll = false;
             updateChatScrollPosition();
-        }
     }
 
     if (m_has_auto_start_in_server)
@@ -992,8 +888,8 @@ void NetworkingLobby::onUpdate(float delta)
 
     if (m_state == LS_ADD_PLAYERS)
     {
-        m_text_bubble->getIrrlichtElement<gui::IGUIStaticText>()
-            ->setUseGlyphLayoutsOnly(false);
+        if (m_chat_text)
+            m_chat_text->setVisible(false);
         m_text_bubble->setText(_("Everyone:\nPress the 'Select' button to "
                                           "join the game"), false);
         m_start_button->setVisible(false);
@@ -1008,8 +904,8 @@ void NetworkingLobby::onUpdate(float delta)
     m_start_button->setVisible(false);
     if (!cl || !cl->isLobbyReady())
     {
-        m_text_bubble->getIrrlichtElement<gui::IGUIStaticText>()
-            ->setUseGlyphLayoutsOnly(false);
+        if (m_chat_text)
+            m_chat_text->setVisible(false);
         core::stringw connect_msg;
         if (m_joined_server)
         {
@@ -1214,6 +1110,11 @@ void NetworkingLobby::tearDown()
     m_swipe = NULL;
 
     st->setMouseCallback(nullptr);
+    if (m_chat_text)
+    {
+        m_chat_text->remove();
+        m_chat_text = NULL;
+    }
     m_player_list = NULL;
     m_joined_server.reset();
     m_header_text = _("Lobby");
@@ -1250,6 +1151,7 @@ bool NetworkingLobby::onEscapePressed()
     
     // Reset chat scroll on disconnect
     m_server_info_full.clear();
+    m_chat_line_ends.clear();
     m_chat_scroll_pos = 0;
     m_chat_auto_scroll = true;
     if (m_chat_scrollbar)
@@ -1401,7 +1303,7 @@ void NetworkingLobby::setStartingTimerTo(float t)
 void NetworkingLobby::setJoinedServer(std::shared_ptr<Server> server)
 {
     m_joined_server = server;
-    m_server_info.clear();
+    m_chat_line_ends.clear();
     m_server_info_full.clear();
     m_header_text = _("Lobby");
     // Reset scroll position when joining new server
@@ -1415,18 +1317,6 @@ void NetworkingLobby::setJoinedServer(std::shared_ptr<Server> server)
 void NetworkingLobby::initChatScrollbar()
 {
 #ifndef SERVER_ONLY
-    if (!m_text_bubble)
-        return;
-    
-    if (m_chat_scrollbar)
-    {
-        m_chat_scrollbar->remove();
-        m_chat_scrollbar->drop();
-    }
-    
-    if (!m_text_bubble->getIrrlichtElement())
-        return;
-    
     irr::core::rect<s32> text_rect = m_text_bubble->getIrrlichtElement()->getAbsolutePosition();
     s32 scrollbar_width = getChatScrollbarWidth();
     
@@ -1452,9 +1342,7 @@ void NetworkingLobby::initChatScrollbar()
         m_chat_scrollbar->setSubElement(true);
         m_chat_scrollbar->setTabStop(false);
         m_chat_scrollbar->setVisible(false);
-        // Restore scroll position if we have content, otherwise start at top
-        // After updateChatScrollbar() is called, the position will be properly set
-        m_chat_scrollbar->setPos(0);
+        m_chat_scrollbar->setMax(0);
     }
 #endif
 }   // initChatScrollbar
@@ -1470,32 +1358,16 @@ void NetworkingLobby::updateChatScrollbar()
     if (!font)
         return;
     
-    // Reserve space for scrollbar when breaking layouts
-    s32 scrollbar_width = getChatScrollbarWidth();
-    const unsigned box_width = core::max_(1u,
-        (unsigned)core::max_(1, (s32)m_text_bubble->getDimension().Width - scrollbar_width));
-    const float box_height = m_text_bubble->getDimension().Height;
-    s32 line_height = font->getHeightPerLine();
-    
-    if (box_height <= 0.0f || line_height <= 0)
-        return;
-    
-    // Re-break layouts with current width to get accurate dimensions
-    std::vector<gui::GlyphLayout> temp_layouts = m_server_info_full;
-    gui::breakGlyphLayouts(temp_layouts, box_width,
-        font->getInverseShaping(), font->getScale());
-    
-    // Calculate total height of all chat messages with correct line breaks
-    core::dimension2du total_dim = gui::getGlyphLayoutsDimension(
-        temp_layouts, line_height,
-        font->getInverseShaping(), font->getScale());
-    
-    s32 total_height = total_dim.Height;
-    s32 visible_height = (s32)box_height;
+    const s32 visible_height = m_text_bubble->getDimension().Height;
+    const s32 line_height = font->getHeightPerLine();
+    const s32 total_height = (s32)m_chat_line_ends.size() * line_height;
     
     // Update scrollbar max and visibility
     s32 max_scroll = core::max_(0, total_height - visible_height);
     m_chat_scrollbar->setMax(max_scroll);
+    if (m_chat_auto_scroll)
+        m_chat_scrollbar->setPos(max_scroll);
+    m_chat_scroll_pos = m_chat_scrollbar->getPos();
     
     if (max_scroll > 0)
     {
@@ -1517,14 +1389,12 @@ void NetworkingLobby::updateChatScrollPosition()
     if (!m_chat_scrollbar || !m_text_bubble)
         return;
     
+    const s32 old_pos = m_chat_scroll_pos;
     m_chat_scroll_pos = m_chat_scrollbar->getPos();
-    
-    // If user manually scrolled to bottom, re-enable auto-scroll
-    if (isChatAtBottom())
-        m_chat_auto_scroll = true;
-    
-    filterGlyphLayoutsForScroll();
-    updateServerInfos();
+    m_chat_auto_scroll = isChatAtBottom();
+    const s32 line_height = GUIEngine::getFont()->getHeightPerLine();
+    if (line_height > 0)
+        updateChatText(old_pos / line_height != m_chat_scroll_pos / line_height);
 #endif
 }   // updateChatScrollPosition
 
@@ -1549,11 +1419,7 @@ void NetworkingLobby::scrollChatToBottom()
     if (m_chat_scrollbar)
     {
         m_chat_scrollbar->setPos(m_chat_scrollbar->getMax());
-        m_chat_scroll_pos = m_chat_scrollbar->getPos();
-        m_chat_auto_scroll = true;
-        // Update the display to show the bottom content
-        filterGlyphLayoutsForScroll();
-        updateServerInfos();
+        updateChatScrollPosition();
     }
 }   // scrollChatToBottom
 
@@ -1581,9 +1447,6 @@ bool NetworkingLobby::handleChatScrollEvent(const irr::SEvent& event)
                 s32 new_pos = core::clamp(m_chat_scrollbar->getPos() + scroll_delta,
                     m_chat_scrollbar->getMin(), m_chat_scrollbar->getMax());
                 m_chat_scrollbar->setPos(new_pos);
-                m_chat_scroll_pos = m_chat_scrollbar->getPos();
-                // Disable auto-scroll, but updateChatScrollPosition will re-enable if at bottom
-                m_chat_auto_scroll = false;
                 updateChatScrollPosition();
                 return true;
             }
@@ -1595,9 +1458,6 @@ bool NetworkingLobby::handleChatScrollEvent(const irr::SEvent& event)
         {
             if (event.GUIEvent.Caller == m_chat_scrollbar)
             {
-                m_chat_scroll_pos = m_chat_scrollbar->getPos();
-                // Disable auto-scroll, but updateChatScrollPosition will re-enable if at bottom
-                m_chat_auto_scroll = false;
                 updateChatScrollPosition();
                 return true;
             }
@@ -1615,15 +1475,13 @@ bool NetworkingLobby::handleChatScrollEvent(const irr::SEvent& event)
 void NetworkingLobby::handlePaging(bool page_up)
 {
 #ifndef SERVER_ONLY
+    if (!m_chat_scrollbar || !m_chat_scrollbar->isVisible())
+        return;
     s32 large_step = m_chat_scrollbar->getLargeStep();
     s32 new_pos = core::clamp((page_up) ? m_chat_scrollbar->getPos() - large_step :
                                           m_chat_scrollbar->getPos() + large_step,
                               m_chat_scrollbar->getMin(), m_chat_scrollbar->getMax());
     m_chat_scrollbar->setPos(new_pos);
-    m_chat_scroll_pos = m_chat_scrollbar->getPos();
-
-    // Disable auto-scroll, but updateChatScrollPosition will re-enable if at bottom
-    m_chat_auto_scroll = false;
     updateChatScrollPosition();
 #endif
 }   // handlePaging
