@@ -435,7 +435,7 @@ void main()
             theta_step = (theta_end - theta_begin) / float(STEPS);
             // Different offset per light, otherwise the noise of overlapping
             // lights is correlated
-            offset = fract(jitter + 0.61803398875 * float(n));
+            offset = fract(jitter + PHI * float(n));
             fog_factor = light_color * density * 20.0 * theta_step / h;
         }
         else

@@ -57,6 +57,7 @@ layout (constant_id = 18) const bool u_stochastic_reflection = false;
 // Gloss (specval of the OpenGL renderer) of a pixel which reflects, see
 // SSRIsReflective
 const float SOLID_REFLECTION_MIN_GLOSS = 0.5;
+#include "golden_ratio.glsl"
 
 vec3 convertColor(vec3 input_color)
 {
