@@ -1,30 +1,334 @@
-// Pass of GEVulkanSurfelGI after surfel_gi_gather.comp (see
-// utils/surfel_gi_apply.glsl), one thread per 8x8 tile of the viewport: a new
-// surfel at the least covered pixel of the tile which needs one, with the
-// chance of the frame (the same as surfel_gi_apply.comp without the list)
+// Before tracing, rank uncovered receivers in each participating tile.
 #extension GL_EXT_ray_query : require
 
-layout(local_size_x = 64) in;
+layout(local_size_x = 4, local_size_y = 4) in;
 
+#define SURFEL_SPAWN_GATHER
+#define SURFEL_SET 2
+#define MESH_TEXTURES_SET 3
 #include "utils/surfel_gi_apply.glsl"
+#include "utils/constants_utils.glsl"
+#include "utils/get_vertex_color.glsl"
+#include "utils/sample_mesh_texture.glsl"
+#include "utils/rt_utils.glsl"
+#include "utils/rt_scene.glsl"
+#include "utils/surfel_gi_anchor.glsl"
+
+uint surfelSpawnCapacity(uint cell, SurfelGather gathered)
+{
+    float support = clamp(2.0 * max(gathered.m_coverage, gathered.m_weight_sum), 0.0, 1.0);
+    uint reserve = clamp(u_cells[cell].capacity / 2u, SURFEL_CELL_CAPACITY / 2u, SURFEL_CELL_CAPACITY);
+    return SURFEL_CELL_CAPACITY + uint(float(reserve) * (1.0 - support));
+}
+
+// ----------------------------------------------------------------------------
+uint getSurfelSpawnKey(uint seed, SurfelPixel surface, SurfelGather g, bool prefer_partial)
+{
+    if (hasSurfelPlacement(g) || (g.m_coverage >= SURFEL_SEED_COVERAGE &&
+        g.m_weight_sum >= SURFEL_SPAWN_COVERAGE))
+        return 0xFFFFFFFFu;
+    uint cell = getSurfelCell(surface.m_position, getSurfelLevel(surface.m_camera_distance));
+    uint reserved = atomicAdd(u_cell_spawns[cell], 0u);
+    if (reserved >= uint(ceil(SURFEL_CELL_SPAWNS_PER_STEP * pc.m_steps)) ||
+        u_cells[cell].count + reserved >= surfelSpawnCapacity(cell, g))
+        return 0xFFFFFFFFu;
+    float sample_value = max(getSurfelRandom(seed), 1.0 / 16777216.0);
+    float deficit = SURFEL_PLACEMENT_SUPPORT - g.m_weight_sum;
+    float priority = -log2(sample_value) / deficit;
+    bool supported = g.m_weight_sum > 0.0;
+    uint secondary = supported != prefer_partial ? 0x80000000u : 0u;
+    return secondary | (floatBitsToUint(priority) & ~63u) | gl_LocalInvocationIndex;
+}   // getSurfelSpawnKey
+
+// ----------------------------------------------------------------------------
+bool findAttachment(SurfelPixel surface, out SurfelAttachment attached,
+                    out uvec4 anchor, out bool retry_neighbor, out uint small_geometry)
+{
+    retry_neighbor = false;
+    small_geometry = ~0u;
+    vec3 camera = u_camera.m_inverse_view_matrix[3].xyz;
+    vec3 delta = surface.m_position - camera;
+    float depth = length(delta);
+    vec3 direction = delta / max(depth, 1e-8);
+    float tolerance = max(0.002, 4.0 * surface.m_error);
+    float near_hit = max(depth - tolerance, 0.0);
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, u_tlas, gl_RayFlagsNoneEXT, RT_MASK_STATIC | RT_MASK_DYNAMIC,
+        camera, near_hit, direction, depth + tolerance);
+    while (rayQueryProceedEXT(query))
+    {
+        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT)
+            continue;
+        uint slot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) +
+            rayQueryGetIntersectionGeometryIndexEXT(query, false);
+        uint face = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
+        vec2 barycentrics = unpackUnorm2x16(packUnorm2x16(rayQueryGetIntersectionBarycentricsEXT(query, false)));
+        if (!passesAlphaTest(slot, face, barycentrics, 0.0))
+            continue;
+        if (!rayQueryGetIntersectionFrontFaceEXT(query, false))
+        {
+            RTGeometry candidate = u_rt_geometries[slot];
+            if (candidate.m_shading_type == RT_SHADING_GRASS || candidate.m_shading_type == RT_SHADING_ALPHATEST)
+            {
+                vec3 normal = surfelVertexNormal(candidate, surfelTriangle(candidate, face), barycentrics,
+                    mat3(rayQueryGetIntersectionWorldToObjectEXT(query, false)));
+                if (dot(normal, surface.m_normal) < 0.7 * length(normal))
+                    continue;
+            }
+        }
+        rayQueryConfirmIntersectionEXT(query);
+    }
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+    {
+        retry_neighbor = true;
+        return false;
+    }
+    bool front_face = rayQueryGetIntersectionFrontFaceEXT(query, true);
+    float hit = rayQueryGetIntersectionTEXT(query, true);
+    if (abs(hit - depth) > tolerance)
+    {
+        retry_neighbor = true;
+        return false;
+    }
+    uint geometry = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) + rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    RTGeometry info = u_rt_geometries[geometry];
+    bool cutout_backface = !front_face &&
+        (info.m_shading_type == RT_SHADING_ALPHATEST || info.m_shading_type == RT_SHADING_GRASS);
+    if (!front_face && !cutout_backface &&
+        ((info.m_flags & RT_GEOMETRY_STATIC) == 0u || info.m_shading_type >= RT_SHADING_ALPHATEST))
+        return false;
+    if ((info.m_flags & RT_GEOMETRY_STATIC) == 0u && (info.m_owner == 0u ||
+        dynamicSurfelSpacing(info.m_bounds_min.xyz, info.m_bounds_max.xyz) == 0.0))
+    {
+        small_geometry = geometry;
+        retry_neighbor = true;
+        return false;
+    }
+    uint primitive = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+    vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
+    anchor = uvec4(geometry, primitive, packUnorm2x16(bary), info.m_owner);
+    bool valid = reconstructSurfel(info, anchor, rayQueryGetIntersectionObjectToWorldEXT(query, true),
+        mat3(rayQueryGetIntersectionWorldToObjectEXT(query, true)),
+        SurfelVertexBinding(vec3(0.0), SURFEL_NO_JOINT), attached);
+    if (valid && !front_face && !cutout_backface && dot(surface.m_normal, -attached.normal) >= 0.7)
+        attached.normal = -attached.normal;
+    if (!valid || dot(surface.m_normal, attached.normal) < 0.7)
+    {
+        retry_neighbor = true;
+        return false;
+    }
+    float facing = dot(attached.plane_normal, attached.normal);
+    if (facing < 0.0 || (facing == 0.0 && dot(attached.plane_normal, direction) > 0.0))
+        attached.bias = -attached.bias;
+    return true;
+}
+
+bool findAttachmentWithFallback(inout SurfelPixel surface, inout SurfelGather gathered,
+    uint neighbor_retries, out SurfelAttachment attached, out uvec4 anchor, out uint small_geometry)
+{
+    bool retry_neighbor;
+    if (findAttachment(surface, attached, anchor, retry_neighbor, small_geometry))
+        return true;
+    if (!retry_neighbor)
+        return false;
+    const ivec2 offsets[4] = ivec2[4](
+        ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    ivec2 viewport_min = ivec2(u_camera.m_viewport.xy);
+    ivec2 viewport_max = viewport_min + ivec2(u_camera.m_viewport.zw) - 1;
+    uint rotation = (uint(surface.m_pixel.x + surface.m_pixel.y) + pc.m_frame) & 3u;
+    int stride = small_geometry == ~0u ? 1 : max(1, surfel_gi_pixel_stride / 2);
+    for (uint index = 0u; index < neighbor_retries; ++index)
+    {
+        ivec2 pixel = surface.m_pixel + stride * offsets[(index + rotation) & 3u];
+        if (any(lessThan(pixel, viewport_min)) ||
+            any(greaterThan(pixel, viewport_max)))
+            continue;
+        SurfelPixel neighbor;
+        if (!loadSurfelPixel(pixel, neighbor))
+            continue;
+        if (small_geometry != ~0u)
+        {
+            if (all(greaterThanEqual(neighbor.m_position, u_rt_geometries[small_geometry].m_bounds_min)) &&
+                all(lessThanEqual(neighbor.m_position, u_rt_geometries[small_geometry].m_bounds_max)))
+                continue;
+        }
+        else if (dot(surface.m_normal, neighbor.m_normal) < 0.8 ||
+            distance(surface.m_position, neighbor.m_position) > getSurfelRadius(surface.m_camera_distance))
+            continue;
+        SurfelGather neighbor_gather = gatherSurfels(neighbor);
+        if (hasSurfelPlacement(neighbor_gather))
+            continue;
+        uint rejected;
+        if (findAttachment(neighbor, attached, anchor, retry_neighbor, rejected))
+        {
+            surface = neighbor;
+            gathered = neighbor_gather;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ----------------------------------------------------------------------------
+// The chance of the frame of a tile to spawn at the pixel of its key
+bool isSurfelSpawnTurn(ivec2 pixel)
+{
+    uint seed = (uint(pixel.x) * 1973u) ^ (uint(pixel.y) * 9277u) ^
+        (pc.m_frame * 26699u);
+    float sample_value = getSurfelRandom(seed);
+    uvec2 tile = gl_WorkGroupID.xy;
+    uint block_seed = (tile.x >> 1u) * 1973u + (tile.y >> 1u) * 9277u;
+    uint rotation = uint(getSurfelRandom(block_seed) * 4.0) + pc.m_frame;
+    uint rank = ((tile.x & 1u) | ((tile.y & 1u) << 1u)) ^ (rotation & 3u);
+    sample_value = (float(rank) + sample_value) * 0.25;
+    return sample_value < 1.0 - pow(1.0 - SURFEL_SPAWN_CHANCE, pc.m_steps);
+}   // isSurfelSpawnTurn
+
+// ----------------------------------------------------------------------------
+// The spawn of a tile at the pixel of its key (getSurfelSpawnKey) if it's its
+// turn (isSurfelSpawnTurn)
+vec4 trySpawnSurfel(SurfelPixel p, SurfelGather g, uint neighbor_retries, out vec3 placed_normal, out uint small_geometry)
+{
+    small_geometry = ~0u;
+    if (u_pool.m_free_count <= 0)
+        return vec4(0.0);
+    SurfelAttachment attached;
+    uvec4 anchor;
+    if (!findAttachmentWithFallback(p, g, neighbor_retries, attached, anchor, small_geometry))
+        return vec4(0.0);
+    vec3 position = attached.position;
+    vec3 normal = attached.normal;
+    placed_normal = normal;
+    float camera_distance = getSurfelCameraDistance(position);
+    uint cell = getSurfelCell(position, getSurfelLevel(camera_distance));
+    if (!trySpawnSurfelInCell(cell, surfelSpawnCapacity(cell, g)))
+        return vec4(0.0);
+    int free_count = atomicAdd(u_pool.m_free_count, -1);
+    if (free_count <= 0)
+    {
+        atomicAdd(u_pool.m_free_count, 1);
+        return vec4(0.0);
+    }
+    uint id = u_pool.m_free[free_count - 1];
+    Surfel surfel;
+    surfel.m_position = position;
+    surfel.m_radius = getSurfelRadius(camera_distance);
+    surfel.m_normal = normal;
+    surfel.m_last_seen = pc.m_time;
+    float coverage = 0.0;
+    if (anchor.w == 0u)
+    {
+        coverage = clamp(g.m_static_support / clamp(g.m_coverage, SURFEL_SEED_COVERAGE, 0.5), 0.0, 1.0);
+        surfel.m_irradiance = g.m_irradiance / max(g.m_static_support, 1e-8);
+    }
+    else if (g.m_dynamic_seed != ~0u && lighting[g.m_dynamic_seed].anchor.xw == anchor.xw)
+    {
+        coverage = min(1.0, 2.0 * g.m_dynamic_support);
+        surfel.m_irradiance = u_surfels[g.m_dynamic_seed].m_irradiance;
+    }
+    else
+        surfel.m_irradiance = vec3(0.0);
+    surfel.m_samples = (pc.m_cache & SURFEL_CACHE_FRAME) != 0u ? coverage * SURFEL_CONFIDENT_SAMPLES : 0.0;
+    if (coverage < 1.0)
+    {
+        vec4 volume = lookupVolume(position, normal, true);
+        surfel.m_irradiance = mix(surfel.m_irradiance, volume.rgb, volume.a * (1.0 - coverage));
+    }
+    lighting[id] = SurfaceLighting(vec4(0.0), 0u, 0.0, 0u,
+        packSurfelBias(attached.plane_normal, attached.bias), 0u, 0u, 0u, 0u, anchor,
+        bindSurfelVertex(u_rt_geometries[anchor.x], anchor, position),
+        0u, 0u, ~0u, ~0u);
+    u_surfels[id] = surfel;
+    uint entry = atomicAdd(new_surfels.count, 1u);
+    new_surfels.ids[entry] = id;
+    return vec4(position, surfel.m_radius);
+}   // trySpawnSurfel
+layout(set = SURFEL_SET, binding = 13, rgba32ui) uniform readonly uimage2D u_representatives;
+
+shared uint candidates[2];
+shared vec4 placed;
+shared vec3 placed_normal;
+shared uint small_geometry;
 
 void main()
 {
-    uint tiles_x = uint(pc.m_rect.z - pc.m_rect.x + 7) / 8u;
-    uint tiles_y = uint(pc.m_rect.w - pc.m_rect.y + 7) / 8u;
-    uint tile = gl_GlobalInvocationID.x;
-    if (tile >= tiles_x * tiles_y)
+    int spawn_stride = max(2, surfel_gi_pixel_stride / 2);
+    ivec2 first = pc.m_rect.xy + ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) * spawn_stride;
+    bool regular = isSurfelSpawnTurn(first);
+    float weak_coverage = surfel_gi_pixel_stride > 2 ? SURFEL_PLACEMENT_SUPPORT : SURFEL_SEED_COVERAGE;
+    if (!regular && (pc.m_camera_count != 1u ||
+        (pc.m_cache & (SURFEL_CACHE_FRAME | SURFEL_GI_RESET_CACHE)) != SURFEL_CACHE_FRAME))
         return;
-    uint key = u_tile_spawns[tile];
-    if (key == 0xFFFFFFFFu)
+    if (!regular && ((gl_WorkGroupID.x ^ gl_WorkGroupID.y ^ pc.m_frame) & 1u) != 0u &&
+        u_pool_dispatch[0] * 64u < gl_NumWorkGroups.x * gl_NumWorkGroups.y / 8u)
         return;
-    ivec2 pixel = pc.m_rect.xy +
-        ivec2(tile % tiles_x, tile / tiles_x) * 8 +
-        ivec2(key & 7u, (key >> 3u) & 7u);
-    if (!isSurfelSpawnTurn(pixel))
-        return;
+    if (gl_LocalInvocationIndex < 2u)
+        candidates[gl_LocalInvocationIndex] = ~0u;
+    barrier();
+    uint tile_seed = gl_WorkGroupID.x * 1973u + gl_WorkGroupID.y * 9277u;
+    uint seed = tile_seed + pc.m_frame * 26699u;
+    uint turn = (pc.m_frame >> 2u) + gl_LocalInvocationIndex;
+    uint phase = (turn & 1u) == 0u ? 0u : 1u + (turn >> 1u) % 3u;
+    if (surfel_gi_pixel_stride > 2 && phase != 0u)
+    {
+        uint site = tile_seed + gl_LocalInvocationIndex * 17u +
+            (turn >> 1u) + (pc.m_frame & 3u) * uint(spawn_stride);
+        phase = 1u + site % uint(spawn_stride * spawn_stride - 1);
+    }
+    ivec2 offset_pixel = ivec2(int(phase) % spawn_stride, int(phase) / spawn_stride);
+    ivec2 pixel = first + ivec2(gl_LocalInvocationID.xy) * spawn_stride + offset_pixel;
     SurfelPixel p;
-    loadSurfelPixel(pixel, p);
-    // The seed of the new surfel, only for the few which spawn
-    spawnSurfel(p, gatherSurfels(p));
+    SurfelGather gathered;
+    bool candidate_pixel = all(lessThan(pixel, pc.m_rect.zw));
+    bool cached = pc.m_camera_count == 1u && (pc.m_cache & (SURFEL_CACHE_FRAME | SURFEL_GI_RESET_CACHE)) == SURFEL_CACHE_FRAME;
+    uvec4 history = uvec4(0u);
+    if (cached && candidate_pixel)
+    {
+        ivec2 local = pixel - pc.m_rect.xy;
+        if (surfel_gi_pixel_stride > 2)
+            local = min(local + surfel_gi_pixel_stride / 2, pc.m_rect.zw - pc.m_rect.xy - 1);
+        history = imageLoad(u_representatives, surfelGatherTexel(local / surfel_gi_pixel_stride, imageSize(u_representatives).y, true));
+    }
+    uint key = ~0u;
+    bool check_coverage = true;
+    bool test_pixel = candidate_pixel && check_coverage && loadSurfelPixel(pixel, p);
+    if (test_pixel)
+    {
+        gathered = gatherSurfels(p);
+        uint half_tile = gl_LocalInvocationID[(pc.m_frame >> 2u) & 1u] >> 1u;
+        bool prefer_partial = half_tile == (pc.m_frame & 1u);
+        if (regular || gathered.m_weight_sum < weak_coverage)
+        {
+            key = getSurfelSpawnKey(seed ^ gl_LocalInvocationIndex, p, gathered, prefer_partial);
+            atomicMin(candidates[half_tile], key);
+        }
+    }
+    barrier();
+    uint candidate = min(candidates[0], candidates[1]);
+    uint alternate = max(candidates[0], candidates[1]);
+    if (candidate == ~0u)
+        return;
+    if ((candidate & 63u) == gl_LocalInvocationIndex)
+        placed = trySpawnSurfel(p, gathered, alternate == ~0u ? 2u : 1u, placed_normal, small_geometry);
+    barrier();
+    if (alternate == ~0u || (alternate & 63u) != gl_LocalInvocationIndex)
+        return;
+    bool needs_support = gathered.m_coverage == 0.0 ||
+        gathered.m_weight_sum < weak_coverage;
+    bool spawn = placed.w == 0.0;
+    if (!spawn && needs_support)
+    {
+        vec3 offset = p.m_position - placed.xyz;
+        float distance_to_first = length(offset);
+        float falloff = max(0.0, 1.0 - distance_to_first / placed.w);
+        float coverage = falloff * falloff * max(0.0, dot(p.m_normal, placed_normal));
+        spawn = abs(dot(offset, placed_normal)) > placed.w * 0.5 ||
+            gathered.m_coverage + coverage < weak_coverage;
+    }
+    if (spawn)
+    {
+        vec3 normal;
+        uint rejected;
+        trySpawnSurfel(p, gathered, 0u, normal, rejected);
+    }
 }

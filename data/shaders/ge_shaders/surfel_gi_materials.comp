@@ -1,0 +1,192 @@
+#extension GL_EXT_ray_query : require
+#define SURFEL_SET 2
+#define MESH_TEXTURES_SET 3
+#include "utils/get_vertex_color.glsl"
+#include "utils/sample_mesh_texture.glsl"
+#include "utils/rt_utils.glsl"
+#include "utils/rt_scene.glsl"
+#include "utils/surfel_gi.glsl"
+#include "utils/surfel_gi_rgb.glsl"
+#include "../utils/rgb_conversion.frag"
+
+layout(local_size_x = 64) in;
+layout(set = RT_SCENE_SET, binding = 4, std430) writeonly buffer SurfelGIMaterials
+{
+    uvec2 u_surfel_gi_materials[];
+};
+shared vec3 reflectance[64];
+shared vec3 emission[64];
+shared vec4 previous_lower[4];
+shared vec4 previous_upper[4];
+
+void markMovingBounds(vec3 lower, vec3 upper, vec3 travel)
+{
+    float cell_size = getSurfelCellSize(1u);
+    float reach = 4.0 * SURFEL_CELL_SIZE;
+    vec3 center = 0.5 * (lower + upper);
+    vec3 extent = 0.5 * (upper - lower + cell_size) + reach;
+    vec3 inverse_travel = mix(vec3(1.0), sign(travel), notEqual(travel, vec3(0.0))) / max(abs(travel), vec3(1e-6));
+    for (uint camera = 0u; camera < pc.m_camera_count; ++camera)
+    {
+        vec3 eye = pc.m_cameras[camera].xyz;
+        vec3 first = max(lower + min(travel, vec3(0.0)) - reach, eye - SURFEL_MOTION_RANGE);
+        vec3 last = min(upper + max(travel, vec3(0.0)) + reach, eye + SURFEL_MOTION_RANGE);
+        if (any(greaterThan(first, last)))
+            continue;
+        ivec3 low = surfelGICellAt(first, cell_size);
+        ivec3 high = surfelGICellAt(last, cell_size);
+        ivec3 size = high - low + 1;
+        int plane_size = size.x * size.y;
+        for (int index = int(gl_LocalInvocationIndex & 15u); index < plane_size * size.z; index += 16)
+        {
+            ivec3 cell = low + ivec3(index % size.x, (index / size.x) % size.y, index / plane_size);
+            vec3 relative = (vec3(cell) + 0.5) * cell_size - center;
+            vec3 enter = relative * inverse_travel - extent * abs(inverse_travel);
+            vec3 leave = relative * inverse_travel + extent * abs(inverse_travel);
+            if (max(0.0, max(enter.x, max(enter.y, enter.z))) <= min(1.0, min(leave.x, min(leave.y, leave.z))))
+                atomicExchange(u_motion_frames[getSurfelCell(cell, 1u)], pc.m_frame);
+        }
+    }
+}
+
+void updateMovingBounds(uint subset, SurfelMotionBounds previous, bool leader)
+{
+    uint slot = subset - pc.m_static_geometry_count;
+    bool active_now = subset < pc.m_geometry_count;
+    bool reset = (pc.m_cache & SURFEL_GI_RESET_CACHE) != 0u;
+    if (reset && !active_now)
+        return;
+    bool active_before = !reset && previous.owner != 0u && pc.m_frame - previous.frame == 1u;
+    if (!active_now)
+    {
+        if (active_before)
+            markMovingBounds(previous.lower, previous.upper, vec3(0.0));
+        if (leader)
+            u_motion_bounds[slot].owner = 0u;
+        return;
+    }
+    RTGeometry geometry = u_rt_geometries[subset];
+    vec3 lower = geometry.m_bounds_min;
+    vec3 upper = geometry.m_bounds_max;
+    if (reset)
+    {
+        if (leader)
+            u_motion_bounds[slot] = SurfelMotionBounds(lower, geometry.m_owner, upper, pc.m_frame);
+        return;
+    }
+    if (active_before && previous.owner == geometry.m_owner)
+    {
+        float travel = max(distance(lower, previous.lower), distance(upper, previous.upper));
+        if (travel < 0.25 * SURFEL_CELL_SIZE)
+        {
+            if (leader)
+                u_motion_bounds[slot].frame = pc.m_frame;
+            return;
+        }
+    }
+    if (leader)
+        u_motion_bounds[slot] = SurfelMotionBounds(lower, geometry.m_owner, upper, pc.m_frame);
+    if (active_before && previous.owner == geometry.m_owner)
+    {
+        vec3 travel = 0.5 * ((lower - previous.lower) + (upper - previous.upper));
+        markMovingBounds(min(previous.lower, lower - travel), max(previous.upper, upper - travel), travel);
+        return;
+    }
+    if (active_before)
+        markMovingBounds(previous.lower, previous.upper, vec3(0.0));
+    markMovingBounds(lower, upper, vec3(0.0));
+}
+
+vec4 sampleFootprint(int slot, vec2 uv, vec2 extent)
+{
+    vec2 footprint = extent * vec2(textureSize(f_mesh_textures[GE_SAMPLE_TEX_INDEX(slot)], 0)) * 0.25;
+    float lod = log2(max(1.0, max(footprint.x, footprint.y)));
+    return textureLod(f_mesh_textures[GE_SAMPLE_TEX_INDEX(slot)], uv, lod);
+}
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint first_subset = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 4u;
+    uint subset = first_subset + lane / 16u;
+    if (first_subset + 4u > pc.m_static_geometry_count && (pc.m_cache & SURFEL_CACHE_FRAME) != 0u)
+    {
+        uint slot = subset - pc.m_static_geometry_count;
+        bool dynamic = subset >= pc.m_static_geometry_count && slot < u_motion_bounds.length();
+        bool leader = (lane & 15u) == 0u;
+        if (leader && dynamic)
+        {
+            vec4 lower = vec4(0.0), upper = vec4(0.0);
+            if ((pc.m_cache & SURFEL_GI_RESET_CACHE) == 0u)
+            {
+                lower = vec4(u_motion_bounds[slot].lower, uintBitsToFloat(u_motion_bounds[slot].owner));
+                upper = vec4(u_motion_bounds[slot].upper, uintBitsToFloat(u_motion_bounds[slot].frame));
+            }
+            previous_lower[lane / 16u] = lower;
+            previous_upper[lane / 16u] = upper;
+        }
+        barrier();
+        if (dynamic)
+        {
+            vec4 lower = previous_lower[lane / 16u], upper = previous_upper[lane / 16u];
+            updateMovingBounds(subset, SurfelMotionBounds(lower.xyz, floatBitsToUint(lower.w), upper.xyz, floatBitsToUint(upper.w)), leader);
+        }
+    }
+    reflectance[lane] = vec3(0.0);
+    emission[lane] = vec3(0.0);
+    if (subset < pc.m_geometry_count)
+    {
+        RTGeometry geometry = u_rt_geometries[subset];
+        if (!hasRTAlphaTest(geometry.m_shading_type))
+        {
+            vec2 cell = (vec2(lane & 3u, (lane >> 2u) & 3u) + 0.5) * 0.25;
+            uvec4 bounds = geometry.m_surfel_gi_uv_bounds;
+            vec2 first = unpackHalf2x16(bounds.x);
+            vec2 second = unpackHalf2x16(bounds.z);
+            vec2 extent = min(unpackHalf2x16(bounds.y) - first, 1.0);
+            vec2 extent_two = min(unpackHalf2x16(bounds.w) - second, 1.0);
+            vec2 uv = first + extent * cell + vec2(geometry.m_uv_shift_x, geometry.m_uv_shift_y);
+            vec2 uv_two = second + extent_two * cell;
+            int base = int(geometry.m_material_id) * TOTAL_MESH_TEXTURE_LAYER;
+            if (geometry.m_shading_type == RT_SHADING_SPLATTING)
+            {
+                vec3 mask = sampleFootprint(base + 1, uv_two, extent_two).rgb;
+                vec4 weights = vec4(mask, max(1.0 - dot(mask, vec3(1.0)), 0.0));
+                for (int layer = 0; layer < 4; ++layer)
+                    reflectance[lane] += weights[layer] * sampleFootprint(base + 2 + layer, uv, extent).rgb;
+            }
+            else
+            {
+                vec4 texel = sampleFootprint(base, uv, extent);
+                vec3 albedo;
+                if (geometry.m_shading_type == RT_SHADING_DECAL)
+                {
+                    vec4 overlay = sampleFootprint(base + 1, uv_two, extent_two);
+                    albedo = mix(texel.rgb, overlay.rgb, overlay.a);
+                }
+                else
+                {
+                    albedo = applySolidMaterialHue(texel, geometry.m_hue) *
+                        getVertexColor(geometry.m_vertex_color).rgb * getVertexColor(geometry.m_surfel_gi_vertex_color).rgb;
+                }
+                vec2 metallic_emit = sampleFootprint(base + 2, uv, extent).gb;
+                reflectance[lane] = albedo * (1.0 - metallic_emit.x);
+                emission[lane] = albedo * (4.0 * metallic_emit.y);
+            }
+        }
+    }
+    for (uint stride = 8u; stride > 0u; stride >>= 1u)
+    {
+        barrier();
+        if ((lane & 15u) < stride)
+        {
+            reflectance[lane] += reflectance[lane + stride];
+            emission[lane] += emission[lane + stride];
+        }
+    }
+    if ((lane & 15u) == 0u && subset < pc.m_geometry_count)
+    {
+        u_surfel_gi_materials[subset] = uvec2(packSurfelGIRGB(reflectance[lane] * (1.0 / 16.0)),
+            packSurfelGIRGB(emission[lane] * (1.0 / 16.0)));
+    }
+}

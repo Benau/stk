@@ -1,257 +1,272 @@
-// Third pass of GEVulkanSurfelGI (see utils/surfel_gi.glsl), one thread per
-// surfel of the pool: SURFEL_RAYS cosine weighted rays from the surfel, traced
-// in the static scene only (RT_MASK_STATIC). A hit is lit like the hit of a ray
-// traced reflection (shadeHit of utils/rt_reflection.glsl: the sun with a
-// shadow ray of the static scene and the ambient color, without the environment
-// maps, see RT_HIT_NO_ENVIRONMENT), a ray which hits the back of a triangle is
-// inside of a mesh and sees nothing, and a ray which hits nothing sees the
-// skybox (the cosine weighted rays average it like the diffuse environment map
-// does, so it doesn't need image based lighting). The mean of the rays is added
-// to the running mean of the irradiance of the surfel.
-//
-// Only what doesn't move lights the surfels, so they can be cached: the static
-// scene, the sun and the sky (the dynamic nodes are not in RT_MASK_STATIC, and
-// shadeHit has no point light). With the frame cache, a surfel which converged
-// only traces in one of SURFEL_CACHED_TRACE_PERIOD frames, and one which
-// didn't traces more rays (SURFEL_YOUNG_RAY_SCALE), the rays of a surfel are
-// traced by several threads (getSurfelTraceThreads()): the surfels are the
-// ones of the lists of surfel_gi_update.comp (u_trace_lists), the young ones
-// and the converged ones whose turn it is in 2 dispatches.
-//
-// Set 0 is the one of GEVulkanRTScene, set 1 the camera and the global light
-// (of the first viewport), set 2 the surfels, set 3 the mesh textures and set 4
-// the environment
 #extension GL_EXT_ray_query : require
-
 layout(local_size_x = 64) in;
+#include "utils/surfel_gi_transport.glsl"
 
-#define SURFEL_SET 2
-#define MESH_TEXTURES_SET 3
-#define RT_SHADOW_MASK RT_MASK_STATIC
-#define RT_SHADOW_NO_FADE
-// A hit isn't lit by the environment maps: they are the light of the whole
-// sky, a wall of a tunnel or of the inside of a barn would get all of it
-// (and its colour) as the bounce of the sky. The surfels get the sky from
-// their rays which hit nothing (getSkyRadiance), so only the sky which they
-// see lights them. The ambient color is kept, a ray which hits nothing has it
-// too
-#define RT_HIT_NO_ENVIRONMENT
-// Without the environment maps a hit only has the sun and the ambient color
-// (a grey of the track, not the sky), the inside of a tunnel or a barn is
-// darker than with the unoccluded sky which it had before: the ambient color
-// of a hit is brighter instead, it adds no sky light where there is none. A
-// ray which hits nothing has the ambient color once, a hit has it times its
-// albedo and this, so with an albedo up to 1 / RT_HIT_AMBIENT_SCALE a closed
-// space is still not brighter than an open one
-#define RT_HIT_AMBIENT_SCALE 3.0
-
-layout(set = 4, binding = 0) uniform samplerCube u_diffuse;
-layout(set = 4, binding = 1) uniform samplerCube u_specular;
-// The sRGB view of the skybox (the env set of a deferred draw call), so it's
-// linear
-layout(set = 4, binding = 2) uniform samplerCube u_skybox;
-// Only to share pbr_light.glsl, the shadow of a hit is a ray
-layout(set = 4, binding = 3) uniform sampler2DArrayShadow u_shadow_map;
-
-#include "utils/camera.glsl"
-#include "utils/constants_utils.glsl"
-#include "utils/pbr_utils.glsl"
-#include "utils/get_vertex_color.glsl"
-#include "utils/sample_mesh_texture.glsl"
-#include "../utils/rgb_conversion.frag"
-#include "utils/global_light_data.glsl"
-#include "utils/pbr_light.glsl"
-#include "utils/rt_utils.glsl"
-#include "utils/rt_scene.glsl"
-#include "utils/rt_reflection.glsl"
-#include "utils/surfel_gi.glsl"
-
-// The radiance of a ray which hits nothing, without a skybox it's the ambient
-// which the lighting pass uses without image based lighting. Plus the ambient
-// color which PBRSunAmbientEmitLight adds to every surface (the rest of the
-// sky, which the lighting pass doesn't add where the surfels cover a pixel,
-// see handlePBRDeferred): a hit has it too (shadeHit), so a surfel which sees
-// the sky gets it like one which sees walls, otherwise a closed tunnel is
-// brighter than the open valley around it at night (its rays hit walls lit by
-// it, the ones in the valley see a black sky)
-vec3 getSkyRadiance(vec3 direction)
+vec4 traceSurfel(uint id, uint list, uint threads, uint sample_index, bool moving, float cell_size, out uint observation)
 {
-    vec3 ambient = getAmbientColor(u_global_light.m_ambient_color);
-    if (pc.m_has_skybox != 0u)
-        return texture(u_skybox, direction).rgb + ambient;
-    return getAmbientIrradiance() + ambient;
+    Surfel surfel = u_surfels[id];
+    uint seed = id * 9781u;
+    uint period = list == SURFEL_TRACE_CONVERGED && !moving && (pc.m_cache & SURFEL_CACHE_FRAME) != 0u ? SURFEL_CACHED_TRACE_PERIOD : 1u;
+    float sequence = float((pc.m_frame / period) & 4095u);
+    float radial_shift = fract(getSurfelRandom(seed) + sequence * 0.754877666);
+    float rotation = fract(getSurfelRandom(seed) + sequence * 0.569840296);
+    vec3 offset = surfelRayOffset(lighting[id].ray_bias);
+    vec3 guide = unpackSnorm4x8(lighting[id].guide).xyz;
+    uint guided = dot(guide, guide) > 0.25 ? threads / 4u : 0u;
+    float mixture = float(guided) / float(threads);
+    guide = guided > 0u ? normalize(guide) : surfel.m_normal;
+    bool use_guide = sample_index < guided;
+    uint strata = threads - guided;
+    uint previous_ray = moving ? u_validation_rays[id] : 0u;
+    vec3 prior_direction = moving ? DecodeNormal(unpackUnorm4x8(previous_ray).xy) : surfel.m_normal;
+    float prior_cosine = max(dot(prior_direction, surfel.m_normal), 0.0);
+    uint rotation_index = moving ? min(uint(clamp(1.0 - prior_cosine * prior_cosine, 0.0, 1.0) * float(strata)), strata - 1u) + 2u :
+        ((seed ^ (pc.m_frame * 2654435761u)) >> 16u);
+    uint stratum = use_guide ? sample_index : (sample_index - guided + rotation_index) % strata;
+    float radius = (float(stratum) + radial_shift) / float(use_guide ? guided : threads - guided);
+    float turn = fract(rotation + float(use_guide ? sample_index : guided + stratum) * PHI);
+    observation = 0u;
+    bool record = sample_index == threads - 1u;
+    bool replay = moving && sample_index == threads - 2u && unpackHalf2x16(previous_ray).y >= 0.0 &&
+        prior_cosine > 0.0 && orientSurfelRay(id, prior_direction, offset);
+    vec3 direction = cosineDirection(use_guide ? guide : surfel.m_normal, radius, 6.283185307 * turn);
+    if (record)
+    {
+        observation = packUnorm4x8(vec4(octUV(direction), 0.0, 0.0));
+        direction = DecodeNormal(unpackUnorm4x8(observation).xy);
+    }
+    else if (replay)
+        direction = prior_direction;
+    float cosine = dot(direction, surfel.m_normal);
+    if (cosine <= 0.0 || !orientSurfelRay(id, direction, offset))
+    {
+        observation |= packHalf2x16(vec2(0.0, -1.0));
+        return vec4(0.0);
+    }
+    float pdf_ratio = cosine / mix(cosine, max(dot(direction, guide), 0.0), mixture);
+    float direct_luminance;
+    vec4 result = gameOfGoRule(surfel.m_radius, cell_size, surfel.m_position + offset, direction, direct_luminance);
+    observation |= packHalf2x16(vec2(0.0, record || replay ? direct_luminance : -1.0));
+    return vec4(result.rgb * pdf_ratio, result.w);
 }
 
-// back_face is set if the ray hits the back of a triangle
-vec3 traceSurfelRay(vec3 origin, vec3 direction, inout bool back_face)
+shared vec4 samples[64];
+shared uint observations[64];
+shared uint batch_ids[64u / SURFEL_RAYS];
+shared float batch_spacing[64u / SURFEL_RAYS];
+
+float rayPeak(vec3 radiance)
 {
-    rayQueryEXT ray_query;
-    rayQueryInitializeEXT(ray_query, u_tlas, gl_RayFlagsNoneEXT,
-        RT_MASK_STATIC, origin, RT_RAY_MIN, direction, RT_RAY_MAX);
-    RT_PROCEED(ray_query)
-    if (rayQueryGetIntersectionTypeEXT(ray_query, true) ==
-        gl_RayQueryCommittedIntersectionNoneEXT)
-        return getSkyRadiance(direction);
-    if (!rayQueryGetIntersectionFrontFaceEXT(ray_query, true))
-    {
-        back_face = true;
-        return vec3(0.0);
-    }
-    uint geometry_index =
-        uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray_query, true)) +
-        uint(rayQueryGetIntersectionGeometryIndexEXT(ray_query, true));
-    return shadeHit(geometry_index,
-        uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray_query, true)),
-        rayQueryGetIntersectionBarycentricsEXT(ray_query, true),
-        rayQueryGetIntersectionTEXT(ray_query, true),
-        mat3(rayQueryGetIntersectionWorldToObjectEXT(ray_query, true)),
-        mat3(rayQueryGetIntersectionObjectToWorldEXT(ray_query, true)),
-        origin, direction);
+    return max(radiance.r, max(radiance.g, radiance.b));
 }
 
-// With the frame cache, the rays of a surfel are traced by several threads of
-// the group (getSurfelTraceThreads(), SURFEL_RAYS_PER_THREAD each): one
-// thread would trace them one after the other, and there are only a few
-// thousand surfels in the lists of a frame, so the gpu would mostly wait for
-// the rays. The sums of the rays of the threads and their back faces
-shared vec4 s_surfel_rays[64];
-
-// ----------------------------------------------------------------------------
-// The radiance of count cosine weighted rays from the surfel (the seed is the
-// one of the first of them), back_faces is how many hit the back of a triangle
-vec3 traceSurfelRays(Surfel surfel, uint seed, uint count,
-                     inout uint back_faces)
+uint probeGuide(vec3 position, vec3 normal)
 {
-    vec3 normal = surfel.m_normal;
-    vec3 tangent = normalize(abs(normal.y) < 0.999 ?
-        cross(normal, vec3(0.0, 1.0, 0.0)) : cross(normal, vec3(1.0, 0.0, 0.0)));
-    vec3 bitangent = cross(normal, tangent);
-    vec3 origin = surfel.m_position + normal * RT_RAY_MIN;
-    vec3 radiance = vec3(0.0);
-    for (uint i = 0u; i < count; i++)
+    uint camera = closestGICamera(position);
+    for (uint level = 0u; level < clipLevels(camera); ++level)
     {
-        // Cosine weighted, so the mean of the radiance is the irradiance
-        // divided by pi, the same as the diffuse environment map
-        float u = getSurfelRandom(seed);
-        float v = getSurfelRandom(seed);
-        float r = sqrt(u);
-        float phi = 6.28318530718 * v;
-        vec3 direction = normalize(tangent * (r * cos(phi)) +
-            bitangent * (r * sin(phi)) + normal * sqrt(max(1.0 - u, 0.0)));
-        bool back_face = false;
-        radiance += traceSurfelRay(origin, direction, back_face);
-        if (back_face)
-            back_faces++;
+        ivec3 cell = surfelGICellAt(position, clipSpacing(camera, level));
+        ivec3 local = cell - clipOrigin(camera, level);
+        if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, SURFEL_GI_CLIP_SIZE)))
+            continue;
+        uint slot = probeSlot(cell, level, camera);
+        if (SURFEL_GI_PROBE(slot).frame == 0u || SURFEL_GI_PROBE(slot).cell != cell || unpackHalf2x16(SURFEL_GI_PROBE(slot).depth_bounds).x < 0.0)
+            continue;
+        vec3 moment = vec3(0.0);
+        for (uint index = 0u; index < SURFEL_GI_LIGHT_INTERIOR * SURFEL_GI_LIGHT_INTERIOR; ++index)
+        {
+            uint texel = (index / SURFEL_GI_LIGHT_INTERIOR + 1u) * SURFEL_GI_LIGHT_WIDTH + index % SURFEL_GI_LIGHT_INTERIOR + 1u;
+            vec3 direction = octDirection(index, SURFEL_GI_LIGHT_INTERIOR);
+            float energy = dot(unpackSurfelGIRGB(SURFEL_GI_PROBE_LIGHT(slot, texel)), vec3(0.2126, 0.7152, 0.0722));
+            moment += direction * energy * max(dot(normal, direction), 0.0);
+        }
+        if (dot(moment, moment) > 1e-8)
+            return packSnorm4x8(vec4(normalize(moment), 0.0));
     }
-    return radiance;
-}   // traceSurfelRays
+    return 0u;
+}
 
-// ----------------------------------------------------------------------------
 void main()
 {
-    uint index = gl_GlobalInvocationID.x;
-    float steps = pc.m_steps;
-    float max_samples = SURFEL_MAX_SAMPLES;
-    uint ray_count = SURFEL_RAYS;
-    // The thread of the rays of a surfel and the threads of a surfel (the
-    // first one sums them), see s_surfel_rays
-    uint lane = 0u;
-    uint threads = 1u;
-    uint thread_rays = SURFEL_RAYS;
-    uint id = index;
-    bool has_surfel = true;
-    if ((pc.m_cache & SURFEL_CACHE_FRAME) != 0u)
+    uint young_groups = (selectedSurfelCount(SURFEL_TRACE_YOUNG) * getSurfelTraceThreads(SURFEL_TRACE_YOUNG) + 63u) / 64u;
+    uint group = gl_WorkGroupID.x;
+    uint list = group < young_groups ? SURFEL_TRACE_YOUNG : SURFEL_TRACE_CONVERGED;
+    uint threads = getSurfelTraceThreads(list);
+    uint lane = gl_LocalInvocationIndex;
+    uint batches = 64u / threads;
+    uint first = (group - (list == SURFEL_TRACE_YOUNG ? 0u : young_groups)) * batches;
+    uint count_selected = selectedSurfelCount(list);
+    if (lane < batches && first + lane < count_selected)
     {
-        // The surfels of the list of this dispatch (see u_trace_lists)
-        uint list = pc.m_trace_list;
-        threads = getSurfelTraceThreads(list);
-        thread_rays = SURFEL_RAYS_PER_THREAD;
-        lane = index % threads;
-        index /= threads;
-        if (list == SURFEL_TRACE_YOUNG)
+        bool moving;
+        uint id = scheduledSurfel(list, first + lane, moving);
+        vec3 position = u_surfels[id].m_position;
+        if (!moving && list == SURFEL_TRACE_YOUNG && lighting[id].frame != 0u)
+            moving = surfelMotionAge(position, getSurfelCameraDistance(position)) <= 12u;
+        batch_ids[lane] = id | (uint(moving) << 31u);
+        batch_spacing[lane] = surfelTraceCellSize(position);
+    }
+    barrier();
+    uint batch = lane / threads;
+    uint sample_index = lane % threads;
+    bool selected = first + batch < count_selected;
+    uint id = 0u;
+    bool moving = false;
+    if (selected)
+    {
+        id = batch_ids[batch] & SURFEL_ID_MASK;
+        moving = (batch_ids[batch] >> 31u) != 0u;
+        samples[lane] = traceSurfel(id, list, threads, sample_index, moving, batch_spacing[batch], observations[lane]);
+    }
+    barrier();
+    if (!selected || sample_index != 0u)
+        return;
+    float count = 0.0;
+    float radius = u_surfels[id].m_radius;
+    float cutoff = getSurfelContactRadius(radius);
+    uint near_backfaces = 0u;
+    vec3 sum = vec3(0.0);
+    float energy = 0.0;
+    vec3 brightest = vec3(0.0);
+    float peak = 0.0;
+    float runner_up = 0.0;
+    for (uint ray = 0u; ray < threads; ++ray)
+    {
+        vec4 result = samples[lane + ray];
+        near_backfaces += uint(result.w < 0.0 && -result.w <= radius);
+        count += float(surfelRayCountsForRadiance(result.w, cutoff));
+        float value = rayPeak(result.rgb);
+        vec3 other = result.rgb;
+        if (value > peak)
         {
-            // A surfel which didn't converge yet traces
-            // SURFEL_YOUNG_RAY_SCALE times the rays, as many samples: the
-            // pixels around it are only in the history after it converged,
-            // and a camera which moves keeps spawning new surfels, so they
-            // converge in a quarter of the time (and their mean is less noisy
-            // before)
-            ray_count *= SURFEL_YOUNG_RAY_SCALE;
-            steps *= float(SURFEL_YOUNG_RAY_SCALE);
+            runner_up = peak;
+            peak = value;
+            other = brightest;
+            brightest = result.rgb;
         }
         else
-        {
-            // A converged surfel traces in one of the frames, its rays weigh
-            // the steps of all of them, and its mean has more of them, so it
-            // has as many rays as without the cache
-            steps *= float(SURFEL_CACHED_TRACE_PERIOD);
-            max_samples = SURFEL_CACHED_MAX_SAMPLES;
-        }
-        has_surfel = index < u_trace_lists.m_count[list];
-        if (has_surfel)
-            id = u_trace_lists.m_ids[list * pc.m_surfel_count + index];
+            runner_up = max(runner_up, value);
+        sum += other;
+        energy += dot(other, other);
     }
-    else
-        has_surfel = id < pc.m_surfel_count && u_surfels[id].m_radius != 0.0;
-
-    Surfel surfel;
-    vec3 radiance = vec3(0.0);
-    uint back_faces = 0u;
-    if (has_surfel)
-    {
-        surfel = u_surfels[id];
-        // A different seed for every thread of a surfel
-        uint seed = id * 9781u + pc.m_frame * 6271u + lane * 7919u;
-        radiance = traceSurfelRays(surfel, seed, thread_rays, back_faces);
-    }
-    // The threads of a surfel (next to each other in the group, a power of 2
-    // which divides its size) sum their rays, in uniform control flow for the
-    // barrier (the same for the whole dispatch)
-    if (threads > 1u)
-    {
-        s_surfel_rays[gl_LocalInvocationIndex] =
-            vec4(radiance, float(back_faces));
-        barrier();
-        if (lane != 0u)
-            return;
-        for (uint i = 1u; i < threads; i++)
-        {
-            vec4 rays = s_surfel_rays[gl_LocalInvocationIndex + i];
-            radiance += rays.xyz;
-            back_faces += uint(rays.w);
-        }
-    }
-    if (!has_surfel)
+    lighting[id].buried = uint(near_backfaces == threads);
+    float before = moving ? unpackHalf2x16(u_validation_rays[id]).y : -1.0;
+    u_validation_rays[id] = observations[lane + threads - 1u];
+    if (count == 0.0)
         return;
-    // Every ray is inside of a mesh, so is the surfel (it was spawned from a
-    // camera inside of it, or the mesh is open): it's free again, a surfel
-    // outside of it sees at least one ray out of it almost always
-    if (back_faces == ray_count)
+    uint previous = lighting[id].frame;
+    float elapsed = max(pc.m_steps, 0.01) * float(clamp(pc.m_frame - previous, 1u, 64u));
+    float motion_response = float(lighting[id].guide >> 24u) / 255.0 * exp2(-elapsed / 12.0);
+    uint tail_state = previous != 0u ? lighting[id].ray_tail : 0u;
+    float tail = 2.0 * rayPeak(lighting[id].local_irradiance.rgb);
+    float limit = max(2.0 * runner_up + 0.02, tail);
+    vec3 clipped = brightest * min(1.0, limit / max(peak, 1e-8));
+    sum += clipped;
+    energy += dot(clipped, clipped);
+    vec3 mean = sum / count;
+    float variance = max(energy / count - dot(mean, mean), 0.0) / max(count - 1.0, 1.0);
+    vec3 history = lighting[id].local_irradiance.rgb;
+    lighting[id].previous_local = packSurfelGIRGB(history);
+    uint paired = lane + threads - 2u;
+    float independent_count = count - float(surfelRayCountsForRadiance(samples[paired].w, cutoff));
+    if (moving && previous != 0u && unpackHalf2x16(observations[paired]).y >= 0.0 && independent_count > 0.0)
     {
-        u_surfels[id].m_radius = 0.0;
-        u_surfels[id].m_samples = 0.0;
-        int at = atomicAdd(u_pool.m_free_count, 1);
-        u_pool.m_free[at] = id;
-        return;
+        float after = unpackHalf2x16(observations[paired]).y;
+        float change = clamp(after - before, -64.0, 64.0);
+        vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
+        vec3 batch_mean = mean + (brightest - clipped) / count;
+        float noise = 0.025 + 0.12 * dot(history, luminance) + sqrt(variance);
+        vec3 independent = (count * batch_mean - samples[paired].rgb) / independent_count;
+        float agreement = min(abs(change), sign(change) * dot(independent - history, luminance));
+        float confirmed = smoothstep(noise, 3.0 * noise, agreement);
+        motion_response = max(motion_response, confirmed);
+        if (change > 0.0 && confirmed > 0.0)
+        {
+            vec3 accepted = mix(clipped, brightest, confirmed);
+            energy += dot(accepted, accepted) - dot(clipped, clipped);
+            mean += (accepted - clipped) / count;
+            clipped = accepted;
+            variance = max(energy / count - dot(mean, mean), 0.0) / max(count - 1.0, 1.0);
+        }
+        float paired_threshold = 0.005 + 0.02 * min(before, after);
+        if (abs(change) <= paired_threshold)
+        {
+            float recent = dot(unpackSurfelGIRGB(lighting[id].short_irradiance) - history, luminance);
+            float measured = dot(mean - history, luminance);
+            change = sign(measured) * min(abs(measured), max(0.0, sign(measured) * recent));
+            if (abs(change) <= noise)
+                change = 0.0;
+            independent = mean;
+        }
+        if (abs(change) > paired_threshold)
+        {
+            uint key = surfelMotionSurface(id);
+            uint slot = key & (SURFEL_CELL_COUNT - 1u);
+            uint bank = pc.m_frame & 1u;
+            uint owner = atomicCompSwap(u_motion_samples[bank][slot].key, 0u, key);
+            if (owner == 0u || owner == key)
+            {
+                uvec3 rgb = uvec3(round(clamp(independent, 0.0, 64.0) * 1024.0));
+                atomicAdd(u_motion_samples[bank][slot].red, rgb.r);
+                atomicAdd(u_motion_samples[bank][slot].green, rgb.g);
+                atomicAdd(u_motion_samples[bank][slot].blue, rgb.b);
+                atomicAdd(u_motion_samples[bank][slot].count, 1u);
+                atomicAdd(u_motion_samples[bank][slot].change, int(round(change * 1024.0)));
+                atomicAdd(u_motion_samples[bank][slot].squared_change, uint(round(change * change * 32.0)));
+            }
+        }
     }
-    radiance *= 1.0 / float(ray_count);
-    // A few very bright hits (emissive, the sun on a glossy surface) would
-    // stay in the mean for long
-    float luminance = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
-    const float MAX_LUMINANCE = 8.0;
-    if (luminance > MAX_LUMINANCE)
-        radiance *= MAX_LUMINANCE / luminance;
-
-    // The rays of this frame weigh its steps (pc.m_steps)
-    float samples = min(surfel.m_samples + steps, max_samples);
-    // A converged surfel which traces in one of the frames weighs its rays as
-    // if it traced in all of them, not by its samples: they are only 64 when
-    // it just converged, so a few rays would move its mean a lot (8 / 72 of
-    // it) while the history of the frame cache reuses it
-    float weight = steps / samples;
-    if (max_samples == SURFEL_CACHED_MAX_SAMPLES)
-        weight = steps / SURFEL_CACHED_MAX_SAMPLES;
-    u_surfels[id].m_irradiance = mix(surfel.m_irradiance, radiance,
-        min(weight, 1.0));
-    u_surfels[id].m_samples = samples;
+    vec3 pending = unpackSurfelGIRGB(tail_state);
+    if (motion_response > 0.0)
+        pending *= mix(1.0, exp2(-0.5 * max(pc.m_steps, 0.01) * float(pc.m_frame - previous)), motion_response);
+    vec3 excess = brightest - clipped;
+    float support = max(limit, count * rayPeak(mean)) + rayPeak(pending);
+    excess *= min(1.0, support / max(rayPeak(excess), 1e-8));
+    pending += excess;
+    float release = min(1.0 - exp2(-count / 32.0),
+        count * (0.005 + rayPeak(mean)) / max(rayPeak(pending), 1e-8));
+    vec3 released = pending * release;
+    mean += released / count;
+    lighting[id].ray_tail = packSurfelGIRGB(pending - released);
+    float scale = min(1.0, 8.0 / max(dot(mean, vec3(0.2126, 0.7152, 0.0722)), 1e-5));
+    mean *= scale;
+    variance *= scale * scale;
+    float blend = 1.0;
+    vec3 short_irradiance = mean;
+    if (previous != 0u)
+    {
+        vec3 prior = unpackSurfelGIRGB(lighting[id].short_irradiance);
+        vec3 prior_delta = prior - history;
+        vec3 batch_delta = mean - history;
+        float trend = max(0.0, dot(prior_delta, batch_delta));
+        trend = min(trend, min(dot(prior_delta, prior_delta), dot(batch_delta, batch_delta)));
+        float rate = max(0.22, 1.0 - exp2(-elapsed / mix(4.0, 1.0, motion_response)));
+        short_irradiance = mix(prior, short_irradiance, rate);
+        variance = mix(lighting[id].variance, variance, rate);
+        float noise = 0.015 + sqrt(max(variance, 0.0));
+        float change = smoothstep(0.4, 1.5, sqrt(trend) / noise);
+        float response = 1.0 - exp2(-elapsed / mix(32.0, 2.0, change));
+        float batch = count / float(SURFEL_RAYS);
+        if (lighting[id].anchor.w != 0u)
+        {
+            float carried = SURFEL_CONFIDENT_SAMPLES * mix(1.0, 0.5, change);
+            response = min(response, batch / (carried + batch));
+        }
+        if (moving)
+            response = mix(min(response, 1.0 - exp2(-elapsed / 24.0)), max(response, 1.0 - exp2(-elapsed)), motion_response);
+        float sample_weight = batch / (lighting[id].local_irradiance.w + batch);
+        blend = max(sample_weight, response);
+        float steady = max(sample_weight, 1.0 - exp2(-elapsed / 32.0));
+        mean = mix(short_irradiance, mean, mix(min(1.0, steady / blend), 1.0, motion_response));
+    }
+    float confidence = min((previous == 0u ? 0.0 : lighting[id].local_irradiance.w) +
+        count / float(SURFEL_RAYS), SURFEL_MAX_SAMPLES);
+    lighting[id].local_irradiance = vec4(mix(history, mean, blend), confidence);
+    lighting[id].short_irradiance = packSurfelGIRGB(short_irradiance);
+    lighting[id].variance = variance;
+    uint guide = lighting[id].guide;
+    if (previous == 0u || (pc.m_frame + (id & 7u)) / 8u != (previous + (id & 7u)) / 8u)
+        guide = probeGuide(u_surfels[id].m_position, u_surfels[id].m_normal);
+    lighting[id].guide = (guide & 0xffffffu) | (uint(round(255.0 * motion_response)) << 24u);
+    lighting[id].frame = pc.m_frame;
 }

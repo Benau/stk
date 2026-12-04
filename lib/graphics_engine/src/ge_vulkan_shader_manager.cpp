@@ -234,6 +234,8 @@ std::vector<uint32_t> compileShader(shaderc_shader_kind kind,
         shaderc_compile_options_set_target_env(res.options,
             shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_1);
     }
+    if (kind == shaderc_compute_shader && name.compare(0, 10, "surfel_gi_") == 0)
+        shaderc_compile_options_set_optimization_level(res.options, shaderc_optimization_level_performance);
     struct FileIncluder
     {
         std::vector<std::string> m_shader_fullpath;

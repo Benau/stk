@@ -1,0 +1,303 @@
+layout(local_size_x = 64) in;
+#define SURFEL_SET 2
+#include "utils/surfel_gi.glsl"
+#include "utils/surfel_gi_cache.glsl"
+#include "utils/surfel_gi_rgb.glsl"
+#include "../utils/decodeNormal.frag"
+
+const vec3 SURFEL_SHARE_LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
+const float SURFEL_SHARE_LUMINANCE_FLOOR = 0.02;
+const float SURFEL_SHARE_LUMINANCE_LIMIT = 3.0;
+
+struct SharedIrradiance
+{
+    vec3 m_sum;
+    float m_weight;
+    float m_log_luminance;
+};
+
+float nearDonorWeight(float support, float distance_squared, float separation, float facing)
+{
+    float radial = distance_squared / (support * support);
+    radial *= radial;
+    return max(0.0, 1.0 - radial) * smoothstep(0.8, 0.98, facing) *
+        (1.0 - smoothstep(0.0, 0.15 * support, separation));
+}
+
+float surfelShareLuminance(vec3 radiance)
+{
+    return max(dot(max(radiance, vec3(0.0)), SURFEL_SHARE_LUMINANCE),
+        SURFEL_SHARE_LUMINANCE_FLOOR);
+}
+
+SharedIrradiance sharedIrradiance(uint id, vec3 position, vec3 normal, float radius, bool stationary, uint motion_age, uint donor_period)
+{
+    uint level = getSurfelLevel(getSurfelCameraDistance(position));
+    float cell_size = getSurfelCellSize(level);
+    float reach = SURFEL_SHARING_RADIUS_SCALE * radius;
+    ivec3 first = ivec3(floor((position - reach) / cell_size));
+    ivec3 last = ivec3(floor((position + reach) / cell_size));
+    ivec3 home = surfelGICellAt(position, cell_size);
+    uvec2 attachment = lighting[id].anchor.xw;
+    uint primitive = lighting[id].anchor.y;
+    vec3 plane = DecodeNormal(unpackUnorm4x8(lighting[id].ray_bias).xy);
+    vec4 local_light = lighting[id].local_irradiance;
+    float local_variance = lighting[id].variance;
+    float local_error = local_variance / max(1.0, 0.25 * local_light.w);
+    float noise_floor = 0.012 + 0.10 * surfelShareLuminance(local_light.rgb);
+    float local_trust = smoothstep(0.0, SURFEL_CONFIDENT_SAMPLES, local_light.w);
+    SharedIrradiance sum;
+    sum.m_sum = vec3(0.0);
+    sum.m_weight = 0.0;
+    sum.m_log_luminance = 0.0;
+    float best = 0.0;
+    float squared_weights = 0.0;
+    float required_proximity = stationary && local_trust >= 1.0 ? 0.25 : 0.8;
+    float required_donors = stationary && motion_age > 12u && local_trust >= 1.0 ? 4.0 : 6.0;
+    uint entries = stationary && unpackHalf2x16(lighting[id].neighbor_support).x >= SURFEL_CONFIDENT_SAMPLES ? 24u : 64u;
+    ivec3 spans = last - first + 1;
+    bool sufficient = false;
+    for (int depth = 0; depth < spans.z && !sufficient; ++depth)
+    for (int row = 0; row < spans.y && !sufficient; ++row)
+    for (int column = 0; column < spans.x && !sufficient; ++column)
+    {
+        ivec3 coords = home + ivec3(column, row, depth);
+        coords = mix(coords, coords - spans, greaterThan(coords, last));
+        if (getSurfelCellDistance2(position, coords, cell_size) >= reach * reach)
+            continue;
+        uint bucket = getSurfelCell(coords, level);
+        SurfelCell cell = u_cells[bucket];
+        if (cell.count == 0u)
+            continue;
+        if (cell.count > entries && cell.first >= SURFEL_DENSE_IDS)
+        {
+            vec3 offset = position - (vec3(coords) + 0.5) * cell_size;
+            if (all(greaterThan(abs(offset), vec3(reach))))
+            {
+                uvec3 side = uvec3(greaterThan(offset, vec3(0.0)));
+                uint octant = 1u << (side.x + 2u * side.y + 4u * side.z);
+                SurfelCell span = nextSurfelSpan(cell, octant);
+                if (span.count <= span.capacity)
+                    cell = span;
+            }
+        }
+        uint rejected = excludedSurfelBands(position, coords, cell_size, reach);
+        uint stride = max(1u, (min(cell.capacity, cell.count) + entries - 1u) / entries);
+        uint first_block = surfelCellHash(coords, level) % stride;
+        uint link = ~0u;
+        for (uint first_id = first_block * 4u; first_id < cell.count; first_id = first_id < cell.capacity ?
+            min(cell.capacity, first_id + 4u * stride) : first_id + 4u)
+        {
+            uvec4 ids = cellSurfelBlock(cell, first_id, link);
+            uint live = min(cell.count - first_id, 4u);
+            for (uint entry = 0u; entry < live; ++entry)
+            {
+                if ((ids[entry] & rejected) != 0u)
+                    continue;
+                uint donor = ids[entry] & SURFEL_ID_MASK;
+                vec4 sphere = u_surfels_vec4[donor * 3u];
+                vec3 delta = sphere.xyz - position;
+                float support = min(radius, sphere.w);
+                float limit = SURFEL_SHARING_RADIUS_SCALE * support;
+                float distance_squared = dot(delta, delta);
+                if (donor == id || distance_squared >= limit * limit || ivec3(floor(sphere.xyz / cell_size)) != coords)
+                    continue;
+                vec3 donor_normal = u_surfels[donor].m_normal;
+                float facing = dot(normal, donor_normal);
+                if (facing <= 0.75 || lighting[donor].frame == 0u || lighting[donor].buried != 0u)
+                    continue;
+                uvec2 donor_attachment = lighting[donor].anchor.xw;
+                if (attachment.y != donor_attachment.y || (attachment.y != 0u && attachment.x != donor_attachment.x))
+                    continue;
+                float separation = 0.0;
+                if (attachment != donor_attachment || primitive != lighting[donor].anchor.y)
+                {
+                    vec3 donor_plane = DecodeNormal(unpackUnorm4x8(lighting[donor].ray_bias).xy);
+                    separation = max(abs(dot(delta, plane)), abs(dot(delta, donor_plane)));
+                }
+                float thickness = 0.1 * support;
+                if (separation >= thickness)
+                    continue;
+                uint age = pc.m_frame - lighting[donor].frame;
+                float freshness = 1.0;
+                if (motion_age <= 12u && age > motion_age + 1u)
+                {
+                    if (!stationary || age > motion_age + SURFEL_CACHED_TRACE_PERIOD * donor_period)
+                        continue;
+                    freshness = exp2(-float(age - motion_age - 1u) / float(donor_period));
+                }
+                float weight = (1.0 - distance_squared / (limit * limit)) *
+                    smoothstep(0.75, 0.98, facing) * (1.0 - smoothstep(0.0, thickness, separation));
+                vec4 donor_light = lighting[donor].local_irradiance;
+                vec3 delta_light = donor_light.rgb - local_light.rgb;
+                float donor_error = lighting[donor].variance / max(1.0, 0.25 * donor_light.w);
+                float noise = noise_floor + sqrt(local_error + donor_error);
+                float reference = noise_floor * noise_floor + local_error;
+                weight *= mix(1.0, 2.0 * reference / (reference + noise_floor * noise_floor + donor_error), local_trust);
+                float squared_difference = dot(delta_light * delta_light, SURFEL_SHARE_LUMINANCE) / (noise * noise);
+                float agreement = 1.0 / (1.0 + 0.25 * squared_difference);
+                bool same_surface = attachment == donor_attachment;
+                uint prior = lighting[donor].prior_rgb;
+                if ((pc.m_cache & SURFEL_CACHE_FRAME) != 0u && prior != ~0u)
+                {
+                    float proximity = nearDonorWeight(support, distance_squared, separation, facing);
+                    if (same_surface || (local_light.w > 0.0 && squared_difference < 4.0))
+                    {
+                        float confidence = min(1.0, donor_light.w / SURFEL_CONFIDENT_SAMPLES);
+                        float support_weight = proximity * confidence / (1.0 + 0.25 * local_trust * squared_difference);
+                        if (!same_surface)
+                            support_weight *= 1.0 - smoothstep(0.5, 2.0, sqrt(squared_difference));
+                        float rank = support_weight / (1.0 + 4.0 * distance_squared / (support * support));
+                        best = max(best, rank);
+                        weight *= 1.0 + 3.0 * support_weight;
+                        if (stationary && motion_age > 12u && same_surface)
+                        {
+                            vec3 history_delta = unpackSurfelGIRGB(prior) - donor_light.rgb;
+                            vec3 margin = vec3(noise_floor + sqrt(lighting[donor].variance / max(1.0, 0.25 * donor_light.w)));
+                            donor_light.rgb += 0.5 * support_weight * clamp(history_delta, -margin, margin);
+                        }
+                    }
+                }
+                weight *= mix(1.0, agreement, local_trust);
+                weight *= freshness * min(donor_light.w, SURFEL_CONFIDENT_SAMPLES) /
+                    (1.0 + float(age) / float(4u * SURFEL_CACHED_TRACE_PERIOD));
+                weight *= first_id < cell.capacity ? float(stride) : 1.0;
+                sum.m_sum += donor_light.rgb * weight;
+                sum.m_weight += weight;
+                sum.m_log_luminance += log(surfelShareLuminance(donor_light.rgb)) * weight;
+                squared_weights += weight * weight;
+            }
+            sufficient = best > required_proximity && sum.m_weight >= SURFEL_CONFIDENT_SAMPLES &&
+                sum.m_weight * sum.m_weight >= required_donors * squared_weights;
+            if (sufficient)
+                break;
+        }
+    }
+    if (squared_weights > 0.0)
+    {
+        float cap = min(1.0, SURFEL_CONFIDENT_SAMPLES * sum.m_weight / squared_weights);
+        sum.m_sum *= cap;
+        sum.m_weight *= cap;
+        sum.m_log_luminance *= cap;
+    }
+    return sum;
+}
+
+SurfelMotionSamples motionSamples(uint key)
+{
+    uint slot = key & (SURFEL_CELL_COUNT - 1u);
+    uint bank = pc.m_frame & 1u;
+    SurfelMotionSamples current = u_motion_samples[bank][slot];
+    SurfelMotionSamples prior = u_motion_samples[bank ^ 1u][slot];
+    if (current.key != key)
+        return prior.key == key ? prior : SurfelMotionSamples(0u, 0, 0u, 0u, 0u, 0u, 0u);
+    if (prior.key == key)
+    {
+        current.change += prior.change;
+        current.squared_change += prior.squared_change;
+        current.count += prior.count;
+        current.red += prior.red;
+        current.green += prior.green;
+        current.blue += prior.blue;
+    }
+    return current;
+}
+
+void main()
+{
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.m_surfel_count || u_surfels[id].m_radius <= 0.0 || lighting[id].buried != 0u)
+        return;
+    bool cached = (pc.m_cache & SURFEL_CACHE_FRAME) != 0u;
+    uint visibility_window = uint(ceil(2000.0 * pc.m_steps / SURFEL_STEPS_PER_SECOND));
+    if (cached && pc.m_time - u_surfels[id].m_last_seen > visibility_window && lighting[id].frame != pc.m_frame)
+        return;
+    vec4 local_light = lighting[id].local_irradiance;
+    uint neighbor_frame = lighting[id].neighbor_frame;
+    uint motion_age = surfelMotionAge(u_surfels[id].m_position, getSurfelCameraDistance(u_surfels[id].m_position));
+    float motion = motion_age <= 40u ? float(lighting[id].guide >> 24u) / 255.0 : 0.0;
+    bool stationary = motion < 0.125;
+    uint donor_period = stationary && lighting[id].anchor.w != 0u && local_light.w > 0.0 ? SURFEL_CACHED_TRACE_PERIOD : 1u;
+    uint period = stationary && unpackHalf2x16(lighting[id].neighbor_support).x >= SURFEL_CONFIDENT_SAMPLES ? 24u : 12u;
+    if (local_light.w < SURFEL_CONFIDENT_SAMPLES || motion_age <= SURFEL_CACHED_TRACE_PERIOD || (motion_age <= 12u && !stationary))
+        period = SURFEL_CACHED_TRACE_PERIOD;
+    uint age = pc.m_frame - neighbor_frame;
+    uint cohort = gl_WorkGroupID.x + pc.m_frame;
+    bool stagger = cached && stationary && motion_age > 40u && local_light.w >= SURFEL_CONFIDENT_SAMPLES && neighbor_frame != ~0u;
+    if (stagger && (cohort & 1u) != 0u)
+        return;
+    bool refresh = !cached || neighbor_frame == ~0u || cohort % period == 0u ||
+        (age >= period && (!stagger || (cohort & 3u) == 0u));
+    SharedIrradiance neighbors;
+    if (refresh)
+    {
+        neighbors = sharedIrradiance(id, u_surfels[id].m_position, u_surfels[id].m_normal, u_surfels[id].m_radius, stationary, motion_age, donor_period);
+        if (cached && neighbor_frame != ~0u && stationary && age <= min(period, motion_age) && neighbors.m_weight > 0.0)
+        {
+            vec2 old_support = unpackHalf2x16(lighting[id].neighbor_support);
+            float retained = min(neighbors.m_weight, old_support.x) * exp2(-float(age) / float(period));
+            neighbors.m_sum += retained * unpackSurfelGIRGB(lighting[id].neighbor_rgb);
+            neighbors.m_log_luminance += retained * old_support.y;
+            float total = neighbors.m_weight + retained;
+            neighbors.m_sum *= neighbors.m_weight / total;
+            neighbors.m_log_luminance *= neighbors.m_weight / total;
+        }
+        float inverse_weight = 1.0 / max(neighbors.m_weight, 1e-8);
+        lighting[id].neighbor_rgb = packSurfelGIRGB(neighbors.m_sum * inverse_weight);
+        lighting[id].neighbor_support = packHalf2x16(vec2(min(neighbors.m_weight, 65504.0), neighbors.m_log_luminance * inverse_weight));
+        lighting[id].neighbor_frame = pc.m_frame;
+    }
+    else
+    {
+        vec2 support = unpackHalf2x16(lighting[id].neighbor_support);
+        if (motion_age <= 12u && age > motion_age)
+            support.x *= exp2(-float(age - motion_age) / float(donor_period));
+        neighbors.m_weight = support.x;
+        neighbors.m_sum = unpackSurfelGIRGB(lighting[id].neighbor_rgb) * neighbors.m_weight;
+        neighbors.m_log_luminance = support.y * neighbors.m_weight;
+    }
+    float local_samples = min(local_light.w, SURFEL_CONFIDENT_SAMPLES);
+    float self_weight = stationary ? sqrt(local_light.w) : local_samples;
+    float weight = self_weight + neighbors.m_weight;
+    if (weight <= 0.0)
+        return;
+    vec3 estimate = (self_weight * local_light.rgb + neighbors.m_sum) / weight;
+    float log_luminance = (self_weight * log(surfelShareLuminance(local_light.rgb)) +
+        neighbors.m_log_luminance) / weight;
+    float luminance_limit = SURFEL_SHARE_LUMINANCE_LIMIT * exp(log_luminance);
+    float estimate_luminance = dot(max(estimate, vec3(0.0)), SURFEL_SHARE_LUMINANCE);
+    if (estimate_luminance > luminance_limit)
+        estimate *= luminance_limit / estimate_luminance;
+    float steps = max(pc.m_steps, 0.01) * (stagger ? 2.0 : 1.0);
+    float uncertainty = sqrt(max(lighting[id].variance, 0.0) / max(local_light.w * 0.25, 1.0));
+    float allowance = 0.012 + 0.10 * dot(local_light.rgb, SURFEL_SHARE_LUMINANCE) + 1.5 * uncertainty;
+    vec3 previous = u_surfels[id].m_irradiance;
+    vec3 recent = unpackSurfelGIRGB(lighting[id].short_irradiance);
+    float consensus = 0.0;
+    if (stationary && neighbors.m_weight > SURFEL_CONFIDENT_SAMPLES)
+    {
+        float mean = surfelShareLuminance(neighbors.m_sum / neighbors.m_weight);
+        float geometric_mean = exp(neighbors.m_log_luminance / neighbors.m_weight);
+        consensus = smoothstep(0.65, 0.95, geometric_mean / mean) *
+            smoothstep(SURFEL_CONFIDENT_SAMPLES, 3.0 * SURFEL_CONFIDENT_SAMPLES, neighbors.m_weight);
+    }
+    if (local_light.w > 0.0)
+    {
+        vec3 residual = estimate - local_light.rgb;
+        float difference = dot(abs(residual), SURFEL_SHARE_LUMINANCE);
+        float trust = smoothstep(0.0, SURFEL_CONFIDENT_SAMPLES, local_light.w);
+        estimate = local_light.rgb + residual * mix(1.0, min(1.0, allowance / max(difference, 1e-6)), trust * (1.0 - consensus));
+    }
+    float half_life = mix(3.0, stationary ? 12.0 : 8.0, local_samples / SURFEL_CONFIDENT_SAMPLES);
+    vec3 change_direction = estimate - previous;
+    float distance = length(change_direction);
+    float agreement = dot(local_light.rgb - previous, change_direction) / max(distance, 1e-5);
+    float trend = smoothstep(allowance, 3.0 * allowance, min(agreement, distance));
+    if (stationary)
+        trend *= smoothstep(0.0, allowance, dot(recent - previous, change_direction) / max(distance, 1e-5));
+    half_life = mix(half_life, 2.0, trend);
+    float blend = cached && lighting[id].prior_rgb != ~0u ? 1.0 - exp2(-steps / half_life) : 1.0;
+    vec3 filtered = mix(previous, estimate, blend);
+    u_surfels[id].m_irradiance = max(filtered, vec3(0.0));
+    u_surfels[id].m_samples = min(local_samples + neighbors.m_weight, SURFEL_CONFIDENT_SAMPLES);
+}

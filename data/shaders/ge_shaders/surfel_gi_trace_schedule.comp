@@ -1,0 +1,61 @@
+layout(local_size_x = 64) in;
+#define SURFEL_SET 2
+#include "utils/surfel_gi.glsl"
+#include "utils/surfel_gi_volume.glsl"
+#include "utils/surfel_gi_ray_work.glsl"
+
+void scheduleSurfels()
+{
+    u_dense_id_count = 0u;
+    uint budget = SURFEL_GI_PRIMARY_BUDGET - pc.m_camera_count * SURFEL_GI_BATCH * SURFEL_GI_RAYS;
+    if (pc.m_camera_count == 1u && (pc.m_cache & SURFEL_CACHE_FRAME) != 0u)
+    {
+        uvec2 extent = uvec2(pc.m_rect.zw - pc.m_rect.xy);
+        uint stride = uint(surfel_gi_pixel_stride);
+        uvec2 gathers = (extent + stride - 1u) / stride;
+        uint receivers = min(gathers.x * gathers.y, extent.x * extent.y / 24u);
+        if (stride > 2u)
+            receivers -= receivers / 3u;
+        budget = min(budget, max(4096u, receivers));
+    }
+    uvec2 cost = uvec2(getSurfelTraceThreads(0u), getSurfelTraceThreads(1u));
+    uint moving = u_trace_lists.m_motion_count[SURFEL_TRACE_CONVERGED];
+    uvec2 demand = uvec2(u_trace_lists.m_count[0] + u_trace_lists.m_motion_count[SURFEL_TRACE_YOUNG] + new_surfels.count, u_trace_lists.m_count[1] + moving);
+    uint reserved = min(demand.y * cost.y, clamp(moving * cost.y, budget / 4u, budget / 2u));
+    uint young = min(demand.x, (budget - reserved) / cost.x);
+    uvec2 selected = uvec2(young, min(demand.y, (budget - young * cost.x) / cost.y));
+    u_trace_lists.m_selected = selected.x | (selected.y << 16u);
+    uvec2 groups = (selected * cost + 63u) / 64u;
+    u_trace_lists.m_dispatch[0] = groups.x + groups.y;
+}
+
+void main()
+{
+    if (all(equal(gl_GlobalInvocationID, uvec3(0u))))
+        scheduleSurfels();
+    uint camera = gl_WorkGroupID.y;
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint entry = gl_GlobalInvocationID.x + camera * stride; entry < new_surfels.count; entry += stride * pc.m_camera_count)
+    {
+        uint id = new_surfels.ids[entry];
+        atomicMax(u_pool_dispatch[0], id / 64u + 1u);
+        vec4 sphere = u_surfels_vec4[id * 3u];
+        binSurfel(id, sphere.xyz, getSurfelCameraDistance(sphere.xyz), sphere.w);
+    }
+    uint levels = clipLevels(camera);
+    uint turn = pc.m_frame - 1u;
+    uint level = (turn & 1u) == 0u || levels <= 1u ? 0u : 1u + (turn / 2u) % (levels - 1u);
+    if (gl_GlobalInvocationID.x == 0u)
+        atomicMax(volume_info.z, level + 1u);
+    uint ring = (gl_GlobalInvocationID.x + turn * 719u) % SURFEL_GI_LAYER;
+    uint slot = (level * volume_info.x + camera) * SURFEL_GI_LAYER + ring;
+    bool fresh = SURFEL_GI_PROBE(slot).frame == 0u || SURFEL_GI_PROBE(slot).cell != slotCell(slot);
+    uint age = pc.m_frame - SURFEL_GI_PROBE(slot).frame;
+    uint period = unpackHalf2x16(SURFEL_GI_PROBE(slot).depth_bounds).x > 1.5 ? 36u : 9u;
+    if (!fresh && age < period && (pc.m_cache & SURFEL_CACHE_FRAME) != 0u)
+        return;
+    uint band = fresh ? 7u : min(age / period, 6u);
+    uint index = atomicAdd(probe_work[camera].counts[band], 1u);
+    if (index < SURFEL_GI_BATCH)
+        probe_work[camera].slots[band * SURFEL_GI_BATCH + index] = slot;
+}

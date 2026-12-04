@@ -1,0 +1,312 @@
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#define SURFEL_SET 2
+#include "utils/surfel_gi_apply.glsl"
+#ifdef SHADER_STORAGE_IMAGE_EXTENDED_FORMATS
+layout(set = SURFEL_SET, binding = 2, rg16f) uniform writeonly image2D u_contact;
+#else
+layout(set = SURFEL_SET, binding = 2, rgba16f) uniform writeonly image2D u_contact;
+#endif
+layout(set = SURFEL_SET, binding = 13, rgba32ui) uniform readonly uimage2D u_representatives;
+layout(set = SURFEL_SET, binding = 14, rgba16f) uniform writeonly image2D u_full;
+
+const int TILE_PITCH = 6;
+shared vec4 tile_surface[TILE_PITCH * TILE_PITCH];
+shared vec4 tile_light[TILE_PITCH * TILE_PITCH];
+shared vec2 tile_contact[TILE_PITCH * TILE_PITCH];
+shared uint probe_count;
+shared uint probe_pixels[256];
+shared vec4 probe_light[64];
+
+vec4 loadRepresentative(ivec2 texel, out vec2 contact)
+{
+    uvec4 value = imageLoad(u_representatives, surfelGatherTexel(texel, imageSize(u_representatives).y, false));
+    contact = unpackHalf2x16(value.y);
+    float coverage = surfelRepresentativeCoverage(value);
+    if (value.w != 0u)
+        contact.x = 1.0;
+    float alpha = surfel_gi_pixel_stride > 2 ? contact.x : coverage;
+    if (surfel_gi_pixel_stride > 2)
+        contact.x = coverage;
+    return vec4(unpackSurfelGIRGB(value.x) * alpha, alpha);
+}
+
+vec2 contactAtDistance(vec2 contact, float camera_distance)
+{
+    float radius = getSurfelContactRadius(getSurfelRadius(camera_distance));
+    return vec2(radius, clamp(1.0 - 0.5 * contact.x + contact.y / radius, 0.5, 1.0));
+}
+
+void storeSurface(ivec2 pixel, vec3 view, vec4 gi, vec2 contact, bool resolved)
+{
+    if (!resolved && surfel_gi_pixel_stride > 2)
+        return;
+    float camera_distance = pc.m_camera_count == 1u ? length(view) :
+        getSurfelCameraDistance((u_camera.m_inverse_view_matrix * vec4(view, 1.0)).xyz);
+    if (resolved)
+        imageStore(u_full, pixel, gi);
+    imageStore(u_contact, pixel, vec4(contactAtDistance(contact, camera_distance), 0.0, 0.0));
+}
+
+void finishLighting(SurfelPixel surface, inout vec4 gi)
+{
+    if (gi.a < 1.0)
+    {
+        vec3 world = surface.m_position;
+        vec3 normal = surface.m_normal;
+        gi = fillSurfelGI(gi, world, normal);
+    }
+}
+
+void loadTile(ivec2 first, int resolve_step)
+{
+    ivec2 gather_size = (pc.m_rect.zw - pc.m_rect.xy + surfel_gi_pixel_stride - 1) / surfel_gi_pixel_stride;
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 tile_offset = ivec2(lane % TILE_PITCH, lane / TILE_PITCH);
+    ivec2 last = (ivec2(gl_WorkGroupID.xy + 1u) * 8 * resolve_step - 1) / surfel_gi_pixel_stride + 1;
+    if (all(lessThanEqual(first + tile_offset, last)))
+    {
+        ivec2 tap = first + tile_offset;
+        vec4 surface = vec4(0.0);
+        vec4 light = vec4(0.0);
+        vec2 contact = vec2(0.0);
+        if (all(greaterThanEqual(tap, ivec2(0))) && all(lessThan(tap, gather_size)))
+        {
+            ivec2 source = pc.m_rect.xy + surfel_gi_pixel_stride * tap;
+            surface.w = texelFetch(u_depth, source, 0).x;
+            if (surface.w > 0.0)
+            {
+                surface.xyz = DecodeNormal(texelFetch(u_normal, source, 0).xy);
+                light = loadRepresentative(tap, contact);
+            }
+        }
+        tile_surface[lane] = surface;
+        tile_light[lane] = light;
+        tile_contact[lane] = contact;
+    }
+    barrier();
+}
+
+bool resolveLighting(ivec2 pixel, float center_depth, vec2 depth_slope, vec3 normal, ivec2 first, out vec4 gi, out vec2 contact)
+{
+    ivec2 local = pixel - pc.m_rect.xy;
+    ivec2 base = local / surfel_gi_pixel_stride;
+    ivec2 center = base - first;
+    int center_index = center.y * TILE_PITCH + center.x;
+    if (all(equal(local, surfel_gi_pixel_stride * base)))
+    {
+        gi = tile_light[center_index];
+        gi.rgb /= max(gi.a, 1e-6);
+        contact = tile_contact[center_index];
+        return surfel_gi_pixel_stride == 2;
+    }
+    vec4 sum = vec4(0.0);
+    vec2 contact_sum = vec2(0.0);
+    float weight_sum = 0.0;
+    vec2 phase = vec2(local - surfel_gi_pixel_stride * base) / float(surfel_gi_pixel_stride);
+    if (surfel_gi_pixel_stride > 2)
+    {
+        float best_match = 0.0;
+        for (int tap = 0; tap < 4; ++tap)
+        {
+            ivec2 offset = ivec2(tap & 1, tap >> 1);
+            int index = center_index + offset.x + offset.y * TILE_PITCH;
+            vec4 surface = tile_surface[index];
+            vec2 axis = mix(1.0 - phase, phase, vec2(offset));
+            float expected = center_depth + dot(vec2(offset) - phase, depth_slope);
+            float depth_weight = 1.0 - smoothstep(0.01 * center_depth, 0.04 * center_depth, abs(surface.w - expected));
+            float surface_match = depth_weight * smoothstep(0.84, 0.98, dot(normal, surface.xyz));
+            float weight = axis.x * axis.y * surface_match;
+            best_match = max(best_match, surface_match);
+            sum += tile_light[index] * weight;
+            contact_sum += tile_contact[index] * weight;
+            weight_sum += weight;
+        }
+        if (weight_sum >= mix(0.35, 0.0625, smoothstep(0.8, 1.0, best_match)))
+        {
+            gi = vec4(sum.rgb / max(sum.a, 1e-6), sum.a / weight_sum);
+            contact = contact_sum / weight_sum;
+            return false;
+        }
+        gi = vec4(0.0);
+        contact = vec2(0.0);
+        return true;
+    }
+    for (int y = -1; y <= 1; ++y)
+    {
+        for (int x = -1; x <= 1; ++x)
+        {
+            int index = center_index + x + y * TILE_PITCH;
+            float depth = tile_surface[index].w;
+            if (depth == 0.0)
+                continue;
+            vec2 delta = vec2(x, y) - phase;
+            float facing = max(dot(normal, tile_surface[index].xyz), 0.0);
+            facing *= facing;
+            facing *= facing;
+            float expected = center_depth + dot(delta, depth_slope);
+            float weight = exp2(-2.0 * dot(delta, delta) - 48.0 * abs(depth - expected) /
+                max(depth, center_depth)) * facing * facing;
+            contact_sum += tile_contact[index] * weight;
+            sum += tile_light[index] * weight;
+            weight_sum += weight;
+        }
+    }
+    gi = vec4(sum.rgb / max(sum.a, 1e-6), sum.a / max(weight_sum, 0.01));
+    contact = contact_sum / max(weight_sum, 0.01);
+    return true;
+}
+
+vec2 planeDepthSlope(vec3 normal, vec3 view, vec4 horizontal, vec4 vertical, vec4 depth_axis, float depth)
+{
+    vec3 view_normal = mat3(u_camera.m_view_matrix) * normal;
+    vec4 plane = vec4(view_normal, -dot(view_normal, view));
+    float denominator = dot(plane, depth_axis);
+    if (abs(denominator) < 1e-6)
+        return vec2(0.0);
+    vec2 slope = -float(surfel_gi_pixel_stride) * vec2(dot(plane, horizontal), dot(plane, vertical)) / denominator;
+    return clamp(slope, vec2(-0.5 * depth), vec2(0.5 * depth));
+}
+
+uint deferProbe(bool needs_probe, vec4 light, uint source, uint mask)
+{
+    if (!needs_probe || light.a >= 1.0)
+        return ~0u;
+    uint entry = atomicAdd(probe_count, 1u);
+    probe_pixels[entry] = (gl_LocalInvocationIndex << 6u) | (source << 4u) | mask;
+    if (surfel_gi_pixel_stride == 2)
+        probe_light[entry] = light;
+    return entry;
+}
+
+void resolveTile(ivec2 first, int resolve_step)
+{
+    ivec2 origin = pc.m_rect.xy + ivec2(gl_GlobalInvocationID.xy) * resolve_step;
+    if (any(greaterThanEqual(origin, pc.m_rect.zw)))
+        return;
+    vec2 ndc_scale = 2.0 / u_camera.m_viewport.zw;
+    vec2 ndc = (vec2(origin) + 0.5 - u_camera.m_viewport.xy) * ndc_scale - 1.0;
+    mat4 projection = u_camera.m_inverse_projection_matrix;
+    vec4 base_view = projection * vec4(ndc, 0.0, 1.0);
+    vec4 horizontal = projection[0] * ndc_scale.x;
+    vec4 vertical = projection[1] * ndc_scale.y;
+    vec4 depths, normal_x, normal_y;
+    if (resolve_step == 2)
+    {
+        vec2 uv = vec2(origin + 1) / vec2(textureSize(u_depth, 0));
+        depths = textureGather(u_depth, uv).wzxy;
+        if (all(equal(depths, vec4(0.0))) && all(lessThan(origin + 1, pc.m_rect.zw)))
+        {
+            for (int index = 0; index < 4; ++index)
+            {
+                ivec2 pixel = origin + ivec2(index & 1, index >> 1);
+                imageStore(u_full, pixel, vec4(0.0));
+                imageStore(u_contact, pixel, vec4(0.0));
+            }
+            return;
+        }
+        normal_x = textureGather(u_normal, uv, 0).wzxy;
+        normal_y = textureGather(u_normal, uv, 1).wzxy;
+        if (depths.x > 0.0 && all(lessThan(origin + 1, pc.m_rect.zw)) &&
+            all(lessThanEqual(abs(depths - depths.x), vec4(0.008 * depths.x))) &&
+            all(lessThanEqual(abs(normal_x - normal_x.x) + abs(normal_y - normal_y.x), vec4(0.02))))
+        {
+            vec3 normal = DecodeNormal(vec2(normal_x.x, normal_y.x));
+            vec4 light;
+            vec2 contact;
+            vec2 depth_slope = vec2(depths.y - depths.x, depths.z - depths.x) * float(surfel_gi_pixel_stride);
+            if (abs(depths.w - depths.y - depths.z + depths.x) > 0.0005 * depths.x)
+                depth_slope = vec2(0.0);
+            bool needs_probe = resolveLighting(origin, depths.x, depth_slope, normal, first, light, contact);
+            uint entry = deferProbe(needs_probe, light, 0u, 15u);
+            for (int index = 0; index < 4; ++index)
+            {
+                ivec2 pixel = origin + ivec2(index & 1, index >> 1);
+                vec4 view = base_view + float(index & 1) * horizontal + float(index >> 1) * vertical + projection[2] * depths[index];
+                storeSurface(pixel, view.xyz / view.w, light, contact, entry == ~0u);
+            }
+            return;
+        }
+    }
+    else
+    {
+        depths = vec4(texelFetch(u_depth, origin, 0).x);
+        vec2 encoded = texelFetch(u_normal, origin, 0).xy;
+        normal_x = vec4(encoded.x);
+        normal_y = vec4(encoded.y);
+    }
+    for (int index = 0; index < resolve_step * resolve_step; ++index)
+    {
+        ivec2 pixel = origin + ivec2(index % resolve_step, index / resolve_step);
+        if (any(greaterThanEqual(pixel, pc.m_rect.zw)))
+            continue;
+        vec4 light = vec4(0.0);
+        vec2 contact = vec2(0.0);
+        float depth = depths[index];
+        if (depth > 0.0)
+        {
+            vec3 normal = DecodeNormal(vec2(normal_x[index], normal_y[index]));
+            vec4 projected = base_view + float(index % resolve_step) * horizontal + float(index / resolve_step) * vertical + projection[2] * depth;
+            vec3 view = projected.xyz / projected.w;
+            uint entry = ~0u;
+            {
+                vec2 slope = planeDepthSlope(normal, view, horizontal, vertical, projection[2], depth);
+                bool needs_probe = resolveLighting(pixel, depth, slope, normal, first, light, contact);
+                entry = deferProbe(needs_probe, light, uint(index), 1u << uint(index));
+            }
+            storeSurface(pixel, view, light, contact, entry == ~0u);
+        }
+        else
+        {
+            imageStore(u_full, pixel, vec4(0.0));
+            imageStore(u_contact, pixel, vec4(0.0));
+        }
+    }
+}
+
+void main()
+{
+    if (gl_LocalInvocationIndex == 0u)
+        probe_count = 0u;
+    if (pc.m_camera_count == 1u && all(equal(gl_GlobalInvocationID.xy, uvec2(0u))))
+    {
+        u_previous_surfel_projection = u_camera.m_projection_view_matrix;
+        u_previous_surfel_grid = ivec4(pc.m_rect.zw - pc.m_rect.xy, surfel_gi_pixel_stride, 0);
+    }
+    int step_size = min(2, surfel_gi_pixel_stride / 2);
+    ivec2 tile = ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) * step_size;
+    ivec2 first = tile / surfel_gi_pixel_stride - 1;
+    loadTile(first, step_size);
+    resolveTile(first, step_size);
+    barrier();
+    for (uint entry = gl_LocalInvocationIndex; entry < probe_count; entry += 64u)
+    {
+        uint record = probe_pixels[entry];
+        uint lane = record >> 6u;
+        int source = int((record >> 4u) & 3u);
+        ivec2 origin = pc.m_rect.xy + tile + ivec2(lane & 7u, lane >> 3u) * step_size;
+        ivec2 pixel = origin + ivec2(source % step_size, source / step_size);
+        SurfelPixel surface;
+        loadSurfelPixel(pixel, surface);
+        vec4 light;
+        vec2 contact = vec2(0.0);
+        if (surfel_gi_pixel_stride > 2)
+        {
+            SurfelGather gathered = gatherSurfels(surface);
+            float inverse_weight = 1.0 / max(gathered.m_weight_sum, 1e-6);
+            light = vec4(gathered.m_irradiance * inverse_weight, min(1.0, 2.0 * gathered.m_weight_sum));
+            contact = contactAtDistance(light.a * vec2(1.0, gathered.m_origin_distance_sum * inverse_weight), surface.m_camera_distance);
+        }
+        else
+            light = probe_light[entry];
+        finishLighting(surface, light);
+        for (uint mask = record & 15u; mask != 0u; mask &= mask - 1u)
+        {
+            int target = findLSB(mask);
+            ivec2 output_pixel = origin + ivec2(target % step_size, target / step_size);
+            imageStore(u_full, output_pixel, light);
+            if (surfel_gi_pixel_stride > 2)
+                imageStore(u_contact, output_pixel, vec4(contact, 0.0, 0.0));
+        }
+    }
+}

@@ -900,6 +900,12 @@ void GEVulkanDeferredFBOSplit::createRTT()
 }   // createRTT
 
 // ----------------------------------------------------------------------------
+void GEVulkanDeferredFBOSplit::prepareSurfelGI(const std::vector<std::pair<GEVulkanDrawCall*, GEVulkanCamera*> >& views)
+{
+    if (m_surfel_gi)
+        m_surfel_gi->prepareProbeField(views);
+}
+
 void GEVulkanDeferredFBOSplit::beginPass(VkCommandBuffer cmd, unsigned pass,
                                          unsigned framebuffer,
                                          uint32_t clear_count,
