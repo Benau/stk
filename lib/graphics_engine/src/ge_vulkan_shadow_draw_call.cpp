@@ -27,6 +27,7 @@ GEVulkanShadowDrawCall::GEVulkanShadowDrawCall(GEVulkanShadowFBO* sfbo,
 void GEVulkanShadowDrawCall::prepareShadow(unsigned layer)
 {
     reset();
+    setRenderState(true);
     m_culling_tool->initShadow(m_sfbo, layer);
     if (m_data_layout == VK_NULL_HANDLE)
     {
@@ -47,14 +48,14 @@ GEVulkanStaticDrawBatches* GEVulkanShadowDrawCall::createStaticBatches(
                     const std::shared_ptr<GEVulkanStaticDrawSource>& source)
 {
     return new GEVulkanStaticShadowBatches(source, m_data_layout,
-        m_cascade == GVSCC_FAR);
+        m_cascade >= GVSCC_FAR);
 }   // createStaticBatches
 
 // ----------------------------------------------------------------------------
 bool GEVulkanShadowDrawCall::skip(irr::scene::ISceneNode* node) const
 {
     // Skip small objects for far shadows
-    if (m_cascade == GVSCC_FAR && isSmallForFarShadow(node))
+    if (m_cascade >= GVSCC_FAR && isSmallForFarShadow(node))
         return true;
     return false;
 }   // skip

@@ -1352,20 +1352,9 @@ void GEVulkanDrawCall::createPipeline(GEVulkanDriver* vk,
     {
         rasterizer.depthBiasEnable = VK_TRUE;
         rasterizer.depthClampEnable = useDepthClamp() ? VK_TRUE : VK_FALSE;
-        if (useDepthClamp())
-        {
-            // Sun shadow bias
-            rasterizer.depthBiasConstantFactor = 0.5;
-            rasterizer.depthBiasSlopeFactor = 1.5;
-            rasterizer.depthBiasClamp = 8.0;
-        }
-        else
-        {
-            // Pointlight shadow bias
-            rasterizer.depthBiasConstantFactor = 1.25f;
-            rasterizer.depthBiasSlopeFactor = 2.0f;
-            rasterizer.depthBiasClamp = 0.0f;
-        }
+        rasterizer.depthBiasConstantFactor = 1.0f;
+        rasterizer.depthBiasSlopeFactor = 2.0f;
+        rasterizer.depthBiasClamp = 16.0f;
     }
 
     VkPipelineMultisampleStateCreateInfo multisampling = {};
