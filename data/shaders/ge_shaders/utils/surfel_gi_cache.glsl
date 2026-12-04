@@ -1,9 +1,3 @@
-struct SurfelVertexBinding
-{
-    vec3 coordinates;
-    uint joint;
-};
-
 const uint SURFEL_MOTION_CORRECTION = ~1u;
 
 struct SurfaceLighting
@@ -18,7 +12,7 @@ struct SurfaceLighting
     uint guide;
     uint previous_local;
     uvec4 anchor;
-    SurfelVertexBinding surface_binding;
+    vec4 alpha_sample;
     uint neighbor_rgb;
     uint neighbor_support;
     uint prior_rgb;

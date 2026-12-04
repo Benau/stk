@@ -400,7 +400,7 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     m_triangle_count = 0;
     m_build_count = 0;
 
-    std::array<VkDescriptorSetLayoutBinding, 6> bindings = {};
+    std::array<VkDescriptorSetLayoutBinding, 5> bindings = {};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     bindings[1].binding = 1;
@@ -412,8 +412,6 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[4].binding = 4;
     bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    bindings[5].binding = 5;
-    bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     for (auto& b : bindings)
     {
         b.descriptorCount = 1;
@@ -422,7 +420,6 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
             VK_SHADER_STAGE_COMPUTE_BIT;
     }
     bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    bindings[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo layout_info = {};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layout_info.bindingCount = bindings.size();
@@ -438,7 +435,7 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     const unsigned set_count = GEVulkanDriver::getMaxFrameInFlight() + 1;
     sizes[0].descriptorCount = set_count;
     sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    sizes[1].descriptorCount = set_count * 5;
+    sizes[1].descriptorCount = set_count * 4;
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool_info.poolSizeCount = sizes.size();
@@ -507,10 +504,8 @@ void GEVulkanRTScene::updateDescriptorSet()
         as_write.accelerationStructureCount = 1;
         as_write.pAccelerationStructures = &m_top_levels[set].m_tlas;
         VkDescriptorBufferInfo geometry_info =
-            { m_geometry_data->getHostBuffer()[set], 0, m_surfel_gi_pose_offset };
-        VkDescriptorBufferInfo pose_info =
-            { m_geometry_data->getHostBuffer()[set], m_surfel_gi_pose_offset, VK_WHOLE_SIZE };
-        std::array<VkWriteDescriptorSet, 6> writes = {};
+            { m_geometry_data->getHostBuffer()[set], 0, VK_WHOLE_SIZE };
+        std::array<VkWriteDescriptorSet, 5> writes = {};
         for (unsigned i = 0; i < writes.size(); i++)
         {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -529,8 +524,6 @@ void GEVulkanRTScene::updateDescriptorSet()
         writes[3].pBufferInfo = &cache_info;
         writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[4].pBufferInfo = &material_info;
-        writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[5].pBufferInfo = &pose_info;
         vkUpdateDescriptorSets(m_vk->getDevice(), writes.size(),
             writes.data(), 0, NULL);
         m_top_levels[set].m_cache_version =
@@ -941,11 +934,9 @@ bool GEVulkanRTScene::createGeometryData(
 {
     const size_t size = infos.size() * sizeof(GERTGeometry);
     const size_t geometry_bytes = size + MAX_DYNAMIC_GEOMETRIES * sizeof(GERTGeometry);
-    m_surfel_gi_pose_offset = geometry_bytes + getPadding(geometry_bytes,
-        m_vk->getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment);
     m_geometry_data.reset(new GEVulkanDynamicBuffer(
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        m_surfel_gi_pose_offset + MAX_SKINNING_MATRICES * sizeof(irr::core::matrix4),
+        geometry_bytes,
         GEVulkanDriver::getMaxFrameInFlight() + 1, 0));
     // Every buffer has the built data (the static geometries), so any of them
     // can be used right after the build (and always without
@@ -1831,9 +1822,6 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
             irr::core::matrix4* matrices = (irr::core::matrix4*)
                 m_skinning_data->getMappedAddr()[buffer_idx];
             unsigned matrix_count = 1;
-            auto* world_poses = reinterpret_cast<irr::core::matrix4*>(
-                reinterpret_cast<uint8_t*>(mapped_addr) + m_surfel_gi_pose_offset);
-            std::vector<irr::core::matrix4> local_poses;
             irr::core::matrix4 draw_world;
             bool matrices_ok = true;
             std::vector<TopLevel::SkinDispatch> dispatches;
@@ -1879,14 +1867,8 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                     last_node = s.m_node;
                     last_offset = (int)matrix_count;
                     draw_world = getDrawTransform(node);
-                    local_poses.resize(joint_count);
                     if (joint_count != 0)
-                    {
-                        node->getSkinningMatrices(local_poses.data());
-                        memcpy(matrices + matrix_count, local_poses.data(), joint_count * sizeof(*matrices));
-                        for (unsigned joint = 0; joint < joint_count; ++joint)
-                            world_poses[matrix_count + joint] = draw_world * local_poses[joint];
-                    }
+                        node->getSkinningMatrices(matrices + matrix_count);
                     matrix_count += joint_count;
                 }
                 TopLevel::SkinDispatch dispatch;
@@ -1900,13 +1882,9 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                 dispatches.push_back(dispatch);
             }
             if (matrix_count > 1)
-            {
                 vmaFlushAllocation(allocator,
                     m_skinning_data->getHostMemory()[buffer_idx], 0,
                     matrix_count * sizeof(irr::core::matrix4));
-                vmaFlushAllocation(allocator, m_geometry_data->getHostMemory()[buffer_idx],
-                    m_surfel_gi_pose_offset, matrix_count * sizeof(irr::core::matrix4));
-            }
             if (!matrices_ok)
             {
                 GE::logMessage(GLL_WARNING, "GEVulkanRTScene: too many "
@@ -1938,10 +1916,6 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                     if (g == 0 || skins[g].m_node != skins[g - 1].m_node)
                         world_bounds = skins[g].m_node->getTransformedBoundingBox();
                     GERTGeometry info = m_skin_set->m_infos[g];
-                    auto* node = static_cast<GEVulkanAnimatedMeshSceneNode*>(skins[g].m_node);
-                    const unsigned joint_count = static_cast<GESPM*>(node->getMesh())->getJointCount();
-                    info.m_joint_range = (joint_count << 16) | uint32_t(dispatches[g].m_skinning_offset);
-                    info.m_skin_word = m_skin_set->m_skin_words[g];
                     setDynamicMaterial(info, skins[g].m_node,
                         skins[g].m_material_index);
                     setSurfelTransform(info, skins[g].m_node, skins[g].m_buffer,

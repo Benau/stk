@@ -39,9 +39,7 @@ struct RTGeometry
     vec4 m_row2;
     uvec4 m_surfel_gi_uv_bounds;
     vec3 m_bounds_min;
-    uint m_skin_word;
     vec3 m_bounds_max;
-    uint m_joint_range;
     vec4 m_draw_rotation;
 };
 layout(set = RT_SCENE_SET, binding = 2, std430) readonly buffer RTGeometries

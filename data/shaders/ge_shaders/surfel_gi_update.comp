@@ -35,12 +35,12 @@ uint resolveSurfelOwner(uvec4 anchor)
     return ~0u;
 }
 
-bool anchorSurface(RTGeometry geometry, uvec4 anchor, SurfelVertexBinding binding, out SurfelAttachment attached)
+bool anchorSurface(RTGeometry geometry, uvec4 anchor, out SurfelAttachment attached)
 {
     mat4x3 transform = transpose(mat3x4(geometry.m_row0, geometry.m_row1, geometry.m_row2));
     if (abs(determinant(mat3(transform))) < 1e-12)
         return false;
-    return reconstructSurfel(geometry, anchor, transform, inverse(mat3(transform)), binding, attached);
+    return reconstructSurfel(geometry, anchor, transform, inverse(mat3(transform)), attached);
 }
 
 // ----------------------------------------------------------------------------
@@ -53,6 +53,7 @@ int updateSurfel(uint id)
     vec3 position = u_surfels[id].m_position;
     uvec4 anchor = lighting[id].anchor;
     bool valid = anchor.x < pc.m_geometry_count;
+    bool attachment_moved = false;
     if (anchor.w != 0u)
     {
         uint slot = resolveSurfelOwner(anchor);
@@ -67,12 +68,13 @@ int updateSurfel(uint id)
     {
         RTGeometry geometry = u_rt_geometries[anchor.x];
         SurfelAttachment attached;
-        valid = anchorSurface(geometry, anchor, lighting[id].surface_binding, attached);
+        valid = anchorSurface(geometry, anchor, attached);
         if (valid)
         {
             float spacing = max(SURFEL_CELL_SIZE, intersectingClipSpacing(geometry.m_bounds_min, geometry.m_bounds_max));
             float motion = distance(position, attached.position) / spacing;
             float alignment = dot(attached.normal, u_surfels[id].m_normal);
+            attachment_moved = motion > 0.1 || alignment < 0.98;
             if (motion >= 2.0 || alignment < 0.7)
             {
                 lighting[id].frame = 0u;
@@ -110,7 +112,7 @@ int updateSurfel(uint id)
     {
         RTGeometry geometry = u_rt_geometries[anchor.x];
         if (hasRTAlphaTest(geometry.m_shading_type))
-            valid = passesRTAlphaMask(geometry, lighting[id].surface_binding.coordinates, 0.0);
+            valid = passesRTAlphaMask(geometry, lighting[id].alpha_sample.xyz, 0.0);
     }
     if (!valid || unseen > life || lighting[id].buried != 0u)
     {
@@ -144,7 +146,8 @@ int updateSurfel(uint id)
         lighting[id].neighbor_frame = ~0u;
         lighting[id].neighbor_support = 0u;
     }
-    if ((corrected || local.w >= SURFEL_CONFIDENT_SAMPLES) && unseen <= 200u && surfelMotionAge(position, camera_distance) <= 12u)
+    if (unseen <= 200u && (attachment_moved || ((corrected || local.w >= SURFEL_CONFIDENT_SAMPLES) &&
+        surfelMotionAge(position, camera_distance) <= 12u)))
     {
         if (pc.m_frame - lighting[id].frame <= 1u && ((id + pc.m_frame) & 1u) != 0u)
             return -1;

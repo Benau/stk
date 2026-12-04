@@ -79,11 +79,9 @@ struct GERTGeometry
     uint32_t m_deformed_position_word = UINT32_MAX;
     alignas(16) float m_transform[3][4];
     uint32_t m_surfel_gi_uv_bounds[4];
-    float m_bounds_min[3];
-    uint32_t m_skin_word;
-    float m_bounds_max[3];
-    uint32_t m_joint_range;
-    float m_draw_rotation[4];
+    alignas(16) float m_bounds_min[3];
+    alignas(16) float m_bounds_max[3];
+    alignas(16) float m_draw_rotation[4];
 };
 static_assert(sizeof(GERTGeometry) == 160, "RT geometry shader stride");
 
@@ -191,7 +189,6 @@ private:
     // (frames in flight + 1) so it's written directly without any barrier or
     // fence, like the ObjectData of GEVulkanDrawCall::generate
     std::unique_ptr<GEVulkanDynamicBuffer> m_geometry_data;
-    VkDeviceSize m_surfel_gi_pose_offset = 0;
 
     // Set 0 of the ray traced pass: the TLAS, the data buffer and the geometry
     // buffer (see solid_reflection_rt.comp), one for each buffer of

@@ -108,8 +108,7 @@ bool findAttachment(SurfelPixel surface, out SurfelAttachment attached,
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
     anchor = uvec4(geometry, primitive, packUnorm2x16(bary), info.m_owner);
     bool valid = reconstructSurfel(info, anchor, rayQueryGetIntersectionObjectToWorldEXT(query, true),
-        mat3(rayQueryGetIntersectionWorldToObjectEXT(query, true)),
-        SurfelVertexBinding(vec3(0.0), SURFEL_NO_JOINT), attached);
+        mat3(rayQueryGetIntersectionWorldToObjectEXT(query, true)), attached);
     if (valid && !front_face && !cutout_backface && dot(surface.m_normal, -attached.normal) >= 0.7)
         attached.normal = -attached.normal;
     if (!valid || dot(surface.m_normal, attached.normal) < 0.7)
@@ -236,7 +235,7 @@ vec4 trySpawnSurfel(SurfelPixel p, SurfelGather g, uint neighbor_retries, out ve
     }
     lighting[id] = SurfaceLighting(vec4(0.0), 0u, 0.0, 0u,
         packSurfelBias(attached.plane_normal, attached.bias), 0u, 0u, 0u, 0u, anchor,
-        bindSurfelVertex(u_rt_geometries[anchor.x], anchor, position),
+        surfelAlphaSample(u_rt_geometries[anchor.x], anchor),
         0u, 0u, ~0u, ~0u);
     u_surfels[id] = surfel;
     uint entry = atomicAdd(new_surfels.count, 1u);
