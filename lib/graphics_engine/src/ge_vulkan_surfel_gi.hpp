@@ -185,6 +185,8 @@ private:
         PI_APPLY,
         PI_SPAWN,
         PI_TRACE_SCHEDULE,
+        PI_PROBE_TRACE,
+        PI_PROBE_FILTER,
         PI_SHARE,
         PI_UPSCALE,
         PI_COUNT

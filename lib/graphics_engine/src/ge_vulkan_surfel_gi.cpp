@@ -456,6 +456,8 @@ void GEVulkanSurfelGI::createPipelines()
     createPipeline("surfel_gi_apply.comp", &m_pipelines[PI_APPLY], &gather);
     createPipeline("surfel_gi_spawn.comp", &m_pipelines[PI_SPAWN], &gather);
     createPipeline("surfel_gi_trace_schedule.comp", &m_pipelines[PI_TRACE_SCHEDULE], &gather);
+    createPipeline("surfel_gi_probe_trace.comp", &m_pipelines[PI_PROBE_TRACE], constants.getInfo());
+    createPipeline("surfel_gi_probe_filter.comp", &m_pipelines[PI_PROBE_FILTER]);
     createPipeline("surfel_gi_share.comp", &m_pipelines[PI_SHARE]);
     createPipeline("surfel_gi_upscale.comp", &m_pipelines[PI_UPSCALE], &gather);
 }   // createPipelines
@@ -706,10 +708,14 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_TRACE_SCHEDULE]);
     vkCmdDispatch(cmd, groups64(PROBE_LEVEL_SIZE), camera_count, 1);
     indirect_ready();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_PROBE_TRACE]);
+    vkCmdDispatch(cmd, PROBE_BATCH, camera_count, 1);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_TRACE]);
     vkCmdDispatchIndirect(cmd, m_buffers[BI_TRACE_LIST].m_buffer, 0);
     computeToComputeBarrier(cmd, 0);
 
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_PROBE_FILTER]);
+    vkCmdDispatch(cmd, PROBE_BATCH, camera_count, 1);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_SHARE]);
     vkCmdDispatchIndirect(cmd, m_buffers[BI_CELL_COUNT].m_buffer, pool_dispatch);
     computeToComputeBarrier(cmd, 0);

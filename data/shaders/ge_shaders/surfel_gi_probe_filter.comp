@@ -1,0 +1,104 @@
+layout(local_size_x = 64) in;
+#define SURFEL_SET 2
+#include "utils/surfel_gi.glsl"
+#include "utils/surfel_gi_volume.glsl"
+#include "utils/surfel_gi_ray_work.glsl"
+
+shared vec4 rays[SURFEL_GI_RAYS];
+shared vec3 directions[SURFEL_GI_RAYS];
+shared float blend;
+shared float proximity;
+shared uint minimum_depth;
+
+void main()
+{
+    uint camera = gl_WorkGroupID.y;
+    uint rank = gl_WorkGroupID.x;
+    uint slot = scheduledProbe(camera, rank);
+    if (slot == ~0u)
+        return;
+    uint lane = gl_LocalInvocationIndex;
+    if (lane < SURFEL_GI_RAYS)
+    {
+        rays[lane] = ray_results[(camera * SURFEL_GI_BATCH + rank) * SURFEL_GI_RAYS + lane];
+        directions[lane] = probeRay(slot, lane);
+    }
+    barrier();
+    if (lane == 0u)
+    {
+        ivec3 cell = slotCell(slot);
+        bool fresh = SURFEL_GI_PROBE(slot).frame == 0u || SURFEL_GI_PROBE(slot).cell != cell;
+        vec3 offset = fresh ? vec3(0.0) : SURFEL_GI_PROBE(slot).offset;
+        vec4 stats = fresh || unpackHalf2x16(SURFEL_GI_PROBE(slot).depth_bounds).x < 0.0 ? vec4(0.0) : SURFEL_GI_PROBE(slot).statistics;
+        float value = 0.0;
+        float nearest = 4.0;
+        vec4 sky = vec4(0.0);
+        vec3 direction_sum = vec3(0.0);
+        uint back_count = 0u;
+        uint exit_ray = 0u;
+        for (uint ray = 0u; ray < SURFEL_GI_RAYS; ++ray)
+        {
+            value += dot(rays[ray].rgb, vec3(0.2126, 0.7152, 0.0722));
+            nearest = min(nearest, abs(rays[ray].w));
+            direction_sum += directions[ray];
+            if (rays[ray].w > 4.0)
+                sky += vec4(directions[ray], 1.0);
+            if (rays[ray].w < 0.0)
+            {
+                if (back_count == 0u || rays[ray].w > rays[exit_ray].w)
+                    exit_ray = ray;
+                ++back_count;
+            }
+        }
+        bool inside = back_count > SURFEL_GI_RAYS / 3u;
+        if (inside)
+        {
+            offset += directions[exit_ray] * (0.05 - rays[exit_ray].w);
+            offset *= min(1.0, 0.45 / max(length(offset), 0.001));
+        }
+        blend = adaptiveBlend(value / float(SURFEL_GI_RAYS), 0.04, stats);
+        sky /= float(SURFEL_GI_RAYS);
+        sky.xyz = 2.0 * (sky.xyz - sky.w * direction_sum / float(SURFEL_GI_RAYS));
+        SURFEL_GI_PROBE(slot).sky_visibility = blend < 1.0 ? mix(SURFEL_GI_PROBE(slot).sky_visibility, sky, blend) : sky;
+        SURFEL_GI_PROBE(slot).cell = cell;
+        SURFEL_GI_PROBE(slot).frame = pc.m_frame;
+        SURFEL_GI_PROBE(slot).statistics = stats;
+        SURFEL_GI_PROBE(slot).offset = offset;
+        proximity = inside ? -1.0 : nearest;
+        minimum_depth = 0x7c00u;
+    }
+    barrier();
+    if (lane < SURFEL_GI_LIGHT_WIDTH * SURFEL_GI_LIGHT_WIDTH)
+    {
+        vec3 axis = octDirection(octInterior(lane, SURFEL_GI_LIGHT_WIDTH), SURFEL_GI_LIGHT_INTERIOR);
+        vec4 sum = vec4(0.0);
+        for (uint ray = 0u; ray < SURFEL_GI_RAYS; ++ray)
+            sum += max(dot(axis, directions[ray]), 0.0) * vec4(rays[ray].rgb, 1.0);
+        vec3 light = sum.rgb / max(sum.w, 1e-5);
+        if (blend < 1.0)
+            light = mix(unpackSurfelGIRGB(SURFEL_GI_PROBE_LIGHT(slot, lane)), light, blend);
+        SURFEL_GI_PROBE_LIGHT(slot, lane) = packSurfelGIRGB(light);
+    }
+    uint lower_bound = 0x7c00u;
+    for (uint index = lane; index < SURFEL_GI_DEPTH_WIDTH * SURFEL_GI_DEPTH_WIDTH; index += 64u)
+    {
+        vec3 axis = octDirection(octInterior(index, SURFEL_GI_DEPTH_WIDTH), SURFEL_GI_DEPTH_INTERIOR);
+        vec3 sum = vec3(0.0);
+        for (uint ray = 0u; ray < SURFEL_GI_RAYS; ++ray)
+        {
+            float weight = pow(max(dot(axis, directions[ray]), 0.0), 16.0);
+            float depth = min(abs(rays[ray].w), 4.0);
+            sum += weight * vec3(depth, depth * depth, 1.0);
+        }
+        vec2 moments = sum.xy / max(sum.z, 1e-8);
+        if (blend < 1.0)
+            moments = mix(unpackHalf2x16(SURFEL_GI_PROBE_DEPTH(slot, index)), moments, max(0.15, blend));
+        uint packed = packHalf2x16(moments);
+        SURFEL_GI_PROBE_DEPTH(slot, index) = packed;
+        lower_bound = min(lower_bound, packed & 65535u);
+    }
+    atomicMin(minimum_depth, lower_bound);
+    barrier();
+    if (lane == 0u)
+        SURFEL_GI_PROBE(slot).depth_bounds = packHalf2x16(vec2(proximity, 0.0)) | (minimum_depth << 16u);
+}
