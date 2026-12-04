@@ -8,9 +8,11 @@ layout(binding = 1) uniform sampler2D u_glow_blur;
 layout(binding = 2) uniform sampler2D u_scatter_blur;
 // Quarter size, blurred
 layout(binding = 3) uniform sampler2D u_god_rays_blur;
+layout(binding = 4) uniform sampler2D u_depth;
 
 layout(push_constant) uniform PushConstants
 {
+    vec3 m_shaft_color;
     // The ones which are rendered this frame for the draw call (viewport),
     // images of the others have stale data: 1 = glow outline, 2 = scatter,
     // 4 = god rays
@@ -20,6 +22,7 @@ layout(push_constant) uniform PushConstants
 layout(location = 0) out vec4 o_color;
 
 #include "utils/camera.glsl"
+#include "utils/global_light_data.glsl"
 
 // Strength of the glow added to hdr (before tonemap)
 const float GLOW_INTENSITY = 1.0;
@@ -51,9 +54,13 @@ void main()
         vec2 hi = (u_camera.m_viewport.xy + u_camera.m_viewport.zw) * 0.5 -
             0.5;
         // The OpenGL renderer adds it to the color after the fog too
-        add += textureLod(u_scatter_blur,
+        vec4 scatter = textureLod(u_scatter_blur,
             clamp(pos, lo, max(lo, hi)) / vec2(textureSize(u_scatter_blur, 0)),
-            0.0).rgb;
+            0.0);
+        vec3 light = pc.m_shaft_color * scatter.a;
+        if (texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r > 0.0)
+            light += scatter.rgb;
+        add += u_global_light.m_fog_color.rgb * light;
     }
     if (u_god_rays && (pc.m_active & 4u) != 0u)
     {

@@ -36,8 +36,8 @@ public:
         const char* m_name;
 
         // Compute shader of the march, it has the depth at set 0 binding 0,
-        // the image at set 0 binding 1 (writeonly, r11f_g11f_b10f if
-        // SHADER_STORAGE_IMAGE_EXTENDED_FORMATS is defined, rgba16f if not)
+        // the image at set 0 binding 1 (rgba16f if alpha is used or packed
+        // HDR storage isn't supported, r11f_g11f_b10f otherwise)
         // and the data descriptor set of draw calls at set 1
         // and the environment descriptor set at set 2
         const char* m_shader;
@@ -59,6 +59,7 @@ public:
         float m_blur_scale_factor;
         float m_blur_scale_min;
         float m_blur_scale_max;
+        bool m_use_alpha;
     };
 
 private:

@@ -2701,8 +2701,11 @@ void GEVulkanDrawCall::renderLightingComposite(GEVulkanDriver* vk,
         m_deferred_layouts[GVDFP_LIGHTING_COMPOSITE],
         1, 1, &m_data_descriptor_sets[current_buffer_idx],
         dynamic_offsets.size(), dynamic_offsets.data());
+    const auto& shaft = vk->getGodRaysColor();
+    struct { float shaft_color[3]; uint32_t active; } constants =
+        { { shaft.X, shaft.Y, shaft.Z }, active };
     vkCmdPushConstants(cmd, m_deferred_layouts[GVDFP_LIGHTING_COMPOSITE],
-        VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(active), &active);
+        VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(constants), &constants);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }   // renderLightingComposite
 

@@ -449,7 +449,7 @@ void GEVulkanDeferredFBOSplit::initLightingCompositeDescriptor(
     VkImageView unused = VK_NULL_HANDLE;
     if (vk->getTransparentTexture())
         unused = (VkImageView)vk->getTransparentTexture()->getTextureHandler();
-    std::array<VkDescriptorImageInfo, 4> image_infos = {};
+    std::array<VkDescriptorImageInfo, 5> image_infos = {};
     for (VkDescriptorImageInfo& info : image_infos)
     {
         info.sampler = vk->getSampler(GVS_SKYBOX);
@@ -468,6 +468,9 @@ void GEVulkanDeferredFBOSplit::initLightingCompositeDescriptor(
     {
         image_infos[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         image_infos[2].imageView = m_light_scatter->getImageView();
+        image_infos[4].sampler = vk->getSampler(GVS_NEAREST);
+        image_infos[4].imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        image_infos[4].imageView = (VkImageView)m_depth_texture->getTextureHandler();
     }
     if (m_god_rays)
     {

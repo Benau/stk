@@ -8,24 +8,15 @@ layout(set = 0, binding = 0) uniform sampler2D u_depth;
 // Binding 3 is the sun cascades followed by the point/spot shadow layers.
 layout(set = 2, binding = 3) uniform sampler2DArrayShadow u_shadow_map;
 
-// Light scattering has no alpha and is never negative
-#ifdef SHADER_STORAGE_IMAGE_EXTENDED_FORMATS
-layout(set = 0, binding = 1, r11f_g11f_b10f) uniform writeonly image2D u_scatter;
-#else
 layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_scatter;
-#endif
 
 layout(push_constant) uniform PushConstants
 {
     // x0, y0, x1, y1 (exclusive) in pixels of the depth: the viewport of one
     // camera, u_scatter is half the size of it and covers the same area
     ivec4 m_rect;
-    // xyz is the position (world space) of the sun of the light shaft, w its
-    // radius, all 0 if the track has none
-    vec4 m_light_shaft_position_radius;
-    // rgb is the color and a the opacity of the sun of the light shaft, a is
-    // 0 if the track has none
-    vec4 m_light_shaft_color_opacity;
+    vec3 m_shaft_position;
+    uint m_has_shaft;
 } pc;
 
 #include "utils/camera.glsl"
@@ -35,10 +26,10 @@ layout(push_constant) uniform PushConstants
 #include "../utils/fog_scatter.glsl"
 
 // Volumetric light scattering is accumulated at half resolution along each
-// camera ray. The sun is integrated with 12 jittered, quadratically
+// camera ray. The sun is integrated with 24 jittered, quadratically
 // distributed steps, attenuated by exponential fog, the Henyey-Greenstein
 // phase function and the sun shadow. Point and spot lights are integrated in
-// 16 steps over the part of each ray inside their light sphere. A light with
+// 24 steps over the part of each ray inside their light sphere. A light with
 // a shadow uses jittered equiangular sampling, so the samples follow the light
 // and the shadowed shape does not depend on the camera distance (uniform steps
 // from the camera alias against thin shadows and look like waves when the
@@ -48,7 +39,7 @@ layout(push_constant) uniform PushConstants
 // frustum, so most pixels loop over few lights or none. The result is blurred
 // (the gaussian mode of blur_hdr.comp) and added to hdr
 // (lighting_composite.frag).
-const int STEPS = 16;
+const int STEPS = 24;
 const uint TILE_THREADS = 64u;
 
 shared uint s_count;
@@ -143,21 +134,10 @@ float interleavedGradientNoise(vec2 p)
 // The light shaft (god rays) of the track, it comes from the push constants
 // and not from a specialization constant because the track can change it at
 // runtime (GEVulkanDriver::setGodRays), without recreating the pipeline
-bool hasLightShaft()
-{
-    return pc.m_light_shaft_color_opacity.a > 0.0;
-}
-
-// The parent renderer already multiplies the color by the opacity
-vec3 getLightShaftColor()
-{
-    return pc.m_light_shaft_color_opacity.rgb;
-}
-
 // World space direction from the camera to the sun of the light shaft
 vec3 getSunDirection()
 {
-    vec3 to_sun = pc.m_light_shaft_position_radius.xyz -
+    vec3 to_sun = pc.m_shaft_position -
         u_camera.m_inverse_view_matrix[3].xyz;
     float distance_to_sun = length(to_sun);
     return distance_to_sun > 0.0001 ?
@@ -167,20 +147,19 @@ vec3 getSunDirection()
 // Sun in-scattering through the fog, it needs the light shaft of the track.
 // The shadow of it only depends on the shadow settings (u_shadow_type and
 // u_shadow_size), like the one of the point lights
-vec3 sunScatter(vec3 ray_dir, float scene_distance, vec2 pixel)
+float sunScatter(vec3 ray_dir, float scene_distance, vec2 pixel)
 {
     const float density = u_global_light.m_fog_density;
     float far_distance = min(scene_distance, 6.0 / max(density, 1.0e-8));
     if (far_distance <= 0.0)
-        return vec3(0.0);
+        return 0.0;
 
     const vec3 sun = u_global_light.m_sun_color;
     const float sun_energy = max(sun.r, max(sun.g, sun.b)) * u_global_light.m_sun_scatter;
-    const vec3 sun_radiance = (4.0 * 3.14159265 * sun_energy) * getLightShaftColor();
     const vec3 world_ray_dir = normalize(
         (u_camera.m_inverse_view_matrix * vec4(ray_dir, 0.0)).xyz);
     const float phase = fogPhase(dot(world_ray_dir, getSunDirection()));
-    const vec3 scatter_radiance = sun_radiance * phase;
+    const float scatter_radiance = sun_energy * phase / FOG_INV_FOUR_PI;
 
     // The cascades are in s_shadow_matrix with this condition, see main()
     const bool shadow_enabled = (u_shadow_type & GST_SUN) != 0u &&
@@ -192,14 +171,14 @@ vec3 sunScatter(vec3 ray_dir, float scene_distance, vec2 pixel)
         return scatter_radiance * fogOpacity(density * far_distance);
     }
 
-    vec3 scatter = vec3(0.0);
+    float scatter = 0.0;
     float transmittance = 1.0;
     float jitter = interleavedGradientNoise(pixel);
     // The steps march in world space from the camera (ray_dir is in view
     // space, the view depth of a step is ray_dir.z times its distance)
     const vec3 camera = u_camera.m_inverse_view_matrix[3].xyz;
 
-    const int sun_steps = 12;
+    const int sun_steps = 24;
     SHADOW_BATCH_LOOP
     for (int b = 0; b < sun_steps; b += SHADOW_BATCH)
     {
@@ -323,7 +302,7 @@ void main()
     if (!inside)
         return;
 
-    const bool sun_scatter_enabled = hasLightShaft() &&
+    const bool sun_scatter_enabled = pc.m_has_shaft != 0u &&
         u_global_light.m_sun_scatter > 0.0 &&
         any(greaterThan(u_global_light.m_sun_color, vec3(0.0)));
     const uint count = s_count;
@@ -348,19 +327,14 @@ void main()
     const vec3 world_ray_dir =
         mat3(u_camera.m_inverse_view_matrix) * ray_dir;
     vec3 scatter = vec3(0.0);
-    if (sun_scatter_enabled)
-    {
-        // The sun is scattered even without any point light (the fog is lit by
-        // it)
-        scatter += sunScatter(ray_dir, scene_distance, vec2(dst));
-    }
+    float sunlight = sun_scatter_enabled ? sunScatter(ray_dir, scene_distance, vec2(dst)) : 0.0;
     // light_shadow is the same condition as the lighting pass
     // (pbr_light.glsl)
     // Same noise for every light, shifted per light, see below
     float jitter = 0.0;
     if (light_shadow)
         jitter = interleavedGradientNoise(vec2(dst));
-    for (uint n = 0u; n < count; n++)
+    for (uint n = 0u; n < (depth > 0.0 ? count : 0u); n++)
     {
         vec3 light_pos = s_light[n].xyz;
         float radius = s_light[n].w;
@@ -417,6 +391,6 @@ void main()
         scatter += light_color * (20.0 * density * segment.angle_step / segment.height * sum);
     }
     float opacity = fogOpacity(density * scene_distance);
-    scatter *= opacity > 0.0 ? trackFogOpacity(opacity) / opacity : 0.0;
-    imageStore(u_scatter, dst, vec4(u_global_light.m_fog_color.rgb * scatter, 0.0));
+    float strength = opacity > 0.0 ? trackFogOpacity(opacity) / opacity : 0.0;
+    imageStore(u_scatter, dst, vec4(scatter, sunlight) * strength);
 }
