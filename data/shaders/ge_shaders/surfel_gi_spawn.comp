@@ -291,7 +291,45 @@ void main()
     }
     uint key = ~0u;
     bool check_coverage = true;
+    if (surfel_gi_pixel_stride > 2 && history.w != 0u &&
+        (!regular || (history.z >> 28u) >= 12u))
+    {
+        uvec2 quadrant = gl_LocalInvocationID.xy & 1u;
+        check_coverage = quadrant.x + 2u * quadrant.y == ((pc.m_frame + gl_WorkGroupID.x + gl_WorkGroupID.y) & 3u);
+        if (!check_coverage)
+        {
+            uint id = (history.w & SURFEL_ID_MASK) - 1u;
+            vec4 donor = u_surfels_vec4[3u * id];
+            check_coverage = donor.w <= 0.0 || surfelMotionAge(donor.xyz, getSurfelCameraDistance(donor.xyz)) <= 2u;
+            if (!check_coverage)
+            {
+                ivec2 local = pixel - pc.m_rect.xy;
+                ivec2 tap = (local + surfel_gi_pixel_stride / 2) / surfel_gi_pixel_stride;
+                ivec2 last = (pc.m_rect.zw - pc.m_rect.xy - 1) / surfel_gi_pixel_stride;
+                ivec2 representative = pc.m_rect.xy + min(tap, last) * surfel_gi_pixel_stride;
+                float depth = texelFetch(u_depth, pixel, 0).x;
+                float other = texelFetch(u_depth, representative, 0).x;
+                check_coverage = depth > 0.0 && abs(depth - other) > 0.04 * depth;
+            }
+        }
+    }
     bool test_pixel = candidate_pixel && check_coverage && loadSurfelPixel(pixel, p);
+    if (test_pixel && cached)
+    {
+        ivec2 last_texel;
+        if (projectSurfelHistory(p.m_position, last_texel))
+        {
+            history = imageLoad(u_representatives, surfelGatherTexel(last_texel, imageSize(u_representatives).y, true));
+            uvec3 slots = surfelGatherDonors(history.wz);
+            float support = 0.0;
+            for (int index = 0; index < 3 && slots[index] != 0u && support < SURFEL_PLACEMENT_SUPPORT; ++index)
+            {
+                float origin_distance;
+                support += cachedSurfelWeight(slots[index], p, origin_distance);
+            }
+            test_pixel = support < SURFEL_PLACEMENT_SUPPORT;
+        }
+    }
     if (test_pixel)
     {
         gathered = gatherSurfels(p);
@@ -311,6 +349,23 @@ void main()
     if ((candidate & 63u) == gl_LocalInvocationIndex)
         placed = trySpawnSurfel(p, gathered, alternate == ~0u ? 2u : 1u, placed_normal, small_geometry);
     barrier();
+    if (placed.w == 0.0)
+    {
+        if (gl_LocalInvocationIndex == 0u)
+            candidates[0] = ~0u;
+        barrier();
+        if (key != ~0u && key != candidate)
+        {
+            bool retry = small_geometry == ~0u;
+            if (!retry)
+                retry = any(lessThan(p.m_position, u_rt_geometries[small_geometry].m_bounds_min)) ||
+                    any(greaterThan(p.m_position, u_rt_geometries[small_geometry].m_bounds_max));
+            if (retry)
+                atomicMin(candidates[0], key);
+        }
+        barrier();
+        alternate = candidates[0];
+    }
     if (alternate == ~0u || (alternate & 63u) != gl_LocalInvocationIndex)
         return;
     bool needs_support = gathered.m_coverage == 0.0 ||
