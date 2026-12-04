@@ -102,7 +102,7 @@ vec3 PBRSunAmbientEmitLight(
     if (u_ibl)
     {
         environment = environmentLight(irradiance, radiance, roughness,
-            diffuse_color, F_ab, F0, F90, NdotV, ao_diffuse, ao_specular);
+            diffuse_color, F_ab, F0, F90, NdotV, ao_diffuse);
     }
     else
     {

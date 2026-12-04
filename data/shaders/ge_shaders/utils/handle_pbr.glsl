@@ -29,7 +29,7 @@ vec3 gtaoMultiBounce(float visibility, vec3 albedo)
 // used with u_surfel_gi
 // solid_reflection is the specular radiance of GEVulkanSolidReflection (the
 // traced color mixed with the specular IBL), it replaces the specular IBL if
-// has_solid_reflection. With u_stochastic_reflection it's the traced radiance
+// has_solid_reflection. With u_specular_gi it's the traced radiance
 // premultiplied by its coverage (alpha), the rest is the specular IBL
 // (alpha is unused otherwise)
 vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
@@ -44,8 +44,7 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
     {
         float NdotV = max(dot(normal, eyedir), 0.0);
         // Lagarde and de Rousiers 2014, "Moving Frostbite to PBR"
-        float ao_spec = clamp(pow(NdotV + ao,
-            exp2(-16.0 * perceptual_roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+        float ao_spec = specularVisibility(ao, NdotV, perceptual_roughness);
         ao_diffuse = gtaoMultiBounce(ao, diffuse_color);
         ao_specular = gtaoMultiBounce(ao_spec, diffuse_color);
     }
@@ -60,19 +59,18 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
         vec3 world_reflection = (u_camera.m_inverse_view_matrix *
             vec4(reflection, 0.0)).xyz;
         irradiance = texture(u_diffuse, world_normal).rgb;
-        radiance = textureLod(u_specular, world_reflection, radiance_level).rgb;
+        radiance = textureLod(u_specular, world_reflection, radiance_level).rgb * ao_specular;
     }
     // The traced reflection replaces the specular IBL (it's the IBL where
     // nothing is traced)
     if (has_solid_reflection)
     {
-        if (u_stochastic_reflection)
+        if (u_specular_gi)
         {
-            radiance = solid_reflection.rgb + radiance *
-                (1.0 - solid_reflection.a);
+            radiance = solid_reflection.rgb + radiance * (1.0 - solid_reflection.a);
         }
         else
-            radiance = solid_reflection.rgb;
+            radiance = solid_reflection.rgb * ao_specular;
     }
     // With or without image based lighting
     float diffuse_ambient_scale = 1.0;
@@ -127,7 +125,7 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
     {
         mixed_color += reflectionSpecularAlbedo(diffuse_color, pbr.y,
             perceptual_roughness, max(dot(normal, eyedir), 0.0001)) *
-            solid_reflection.rgb * ao_specular;
+            solid_reflection.rgb * (u_specular_gi ? vec3(1.0) : ao_specular);
     }
     return mixed_color;
 }

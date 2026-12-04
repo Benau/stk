@@ -227,9 +227,20 @@ vec3 shadeHit(uint geometry_index, uint primitive, vec2 b, float hit_distance,
 #ifndef RT_HIT_AMBIENT_SCALE
 #define RT_HIT_AMBIENT_SCALE 1.0
 #endif
+    vec3 ambient = u_global_light.m_ambient_color;
+#ifdef SURFEL_GI_FORWARD
+    if (u_surfel_gi)
+    {
+        float sky_visibility;
+        vec4 indirect = lookupVolume(world_position, normal, true, normal, sky_visibility, true);
+        irradiance = mix(irradiance, indirect.rgb, indirect.a);
+        radiance *= sky_visibility;
+        ambient *= sky_visibility;
+    }
+#endif
     vec3 hdr = PBRSunAmbientEmitLight(normal, eyedir, sun_direction,
         diffuse_color, irradiance, radiance, u_global_light.m_sun_color,
-        u_global_light.m_ambient_color, RT_HIT_AMBIENT_SCALE,
+        ambient, RT_HIT_AMBIENT_SCALE,
         perceptual_roughness, pbr.y, pbr.z, shadow, vec3(1.0), vec3(1.0));
 
     // TODO: point lights (accumulateLights of the lighting pass, in world

@@ -14,7 +14,7 @@
 #include "ge_vulkan_skybox_renderer.hpp"
 #include "ge_vulkan_rt_shadow.hpp"
 #include "ge_vulkan_solid_reflection.hpp"
-#include "ge_vulkan_stochastic_reflection.hpp"
+#include "ge_vulkan_specular_gi.hpp"
 #include "ge_vulkan_surfel_gi.hpp"
 #include "ge_vulkan_ssao.hpp"
 
@@ -358,9 +358,9 @@ GEVulkanDeferredFBOSplit::GEVulkanDeferredFBOSplit(GEVulkanDriver* vk,
         {
             if (getGEConfig()->m_stochastic_reflection)
             {
-                m_solid_reflection.reset(new GEVulkanStochasticReflection(vk,
+                m_solid_reflection.reset(new GEVulkanSpecularGI(vk,
                     getSize(), m_depth_texture, m_attachments[GVDFT_NORMAL],
-                    m_solid_ssr, solid_rt));
+                    m_solid_ssr, solid_rt, hasSurfelGI()));
             }
             else
             {
@@ -491,10 +491,10 @@ void GEVulkanDeferredFBOSplit::initLightingCompositeDescriptor(
 }   // initLightingCompositeDescriptor
 
 // ----------------------------------------------------------------------------
-bool GEVulkanDeferredFBOSplit::hasStochasticReflection() const
+bool GEVulkanDeferredFBOSplit::hasSpecularGI() const
 {
-    return m_solid_reflection && m_solid_reflection->isStochastic();
-}   // hasStochasticReflection
+    return m_solid_reflection && m_solid_reflection->isSpecularGI();
+}   // hasSpecularGI
 
 // ----------------------------------------------------------------------------
 float GEVulkanDeferredFBOSplit::getRTShadowScale() const
@@ -519,7 +519,7 @@ void GEVulkanDeferredFBOSplit::initSplitGBufferDescriptor(GEVulkanDriver* vk)
     // space trace of it, 7 and 8 are its output and list (see
     // solid_reflection_ssr.comp, its pipeline has no other set for them), and
     // 9 the length of the rays with the stochastic one (see
-    // stochastic_reflection_ssr.comp)
+    // specular_gi_ssr.comp)
     std::array<VkDescriptorImageInfo, 7> image_infos = {};
     image_infos[0].sampler = vk->getSampler(GVS_NEAREST);
     image_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1024,6 +1024,11 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
         }
         vkCmdEndRenderPass(cmd);
     }
+
+    // 3b. Screen-space indirect diffuse light from the lit HDR buffer. It is
+    // generated outside the render pass and consumed by tonemapping.
+    if (m_ssao)
+        m_ssao->renderIndirect(cmd, p, hasSurfelGI() && hasSpecularGI());
 
     // 4. bloom of the finished hdr (compute shaders only)
     const bool has_bloom = m_bloom && m_bloom->render(cmd, p);
