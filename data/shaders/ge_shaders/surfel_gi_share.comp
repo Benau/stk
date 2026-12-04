@@ -195,7 +195,7 @@ SurfelMotionSamples motionSamples(uint key)
     {
         current.change += prior.change;
         current.squared_change += prior.squared_change;
-        current.count += prior.count;
+        current.weight += prior.weight;
         current.red += prior.red;
         current.green += prior.green;
         current.blue += prior.blue;
@@ -331,13 +331,13 @@ void main()
         float motion_confidence = response * max(validated, freshness * local_evidence * float(motion_age <= 12u));
         filtered = mix(filtered, mix(previous, local_light.rgb, 1.0 - exp2(-1.5 * steps)), motion_confidence);
         SurfelMotionSamples cell = motionSamples(surfelMotionSurface(id));
-        if (cell.count >= 2u)
+        float count = float(cell.weight) / SURFEL_MOTION_WEIGHT_SCALE;
+        if (count >= 2.0)
         {
-            float count = float(cell.count);
             float change = float(cell.change) / (1024.0 * count);
             float second = float(cell.squared_change) / (32.0 * count);
             float error = sqrt(max(0.0, second - change * change) / (count - 1.0));
-            vec3 target = vec3(cell.red, cell.green, cell.blue) / (1024.0 * count);
+            vec3 target = vec3(cell.red, cell.green, cell.blue) / float(cell.weight);
             float difference = dot(target - previous, SURFEL_SHARE_LUMINANCE);
             float bound = 0.025 + 0.12 * dot(previous, SURFEL_SHARE_LUMINANCE) + 1.5 * error;
             float evidence = smoothstep(bound, 2.0 * bound, min(abs(difference), sign(difference) * change));

@@ -197,11 +197,11 @@ void GEVulkanSurfelGI::createBuffers()
         sizeof(int32_t) + sizeof(uint32_t) * MAX_SURFELS,
         sizeof(uint32_t) * (5 * CELL_COUNT + 4 + 8 * GEVulkanRTScene::MAX_DYNAMIC_GEOMETRIES),
         sizeof(uint32_t) * (CELL_COUNT * CELL_INLINE_CAPACITY + 12 * MAX_SURFELS),
-        sizeof(uint32_t) * (15 * CELL_COUNT + MAX_SURFELS + 20),
+        sizeof(uint32_t) * (15 * CELL_COUNT + 2 * MAX_SURFELS + 20),
         sizeof(uint32_t) * (1 + MAX_SURFELS),
         sizeof(uint32_t) * (4 + 2 * TRACE_LIST_COUNT +
             TRACE_LIST_COUNT * MAX_SURFELS),
-        80 + sizeof(Probe) * PROBE_LEVEL_SIZE * m_probe_layers,
+        80 + VkDeviceSize(PROBE_LAYER_BYTES) * m_probe_layers,
         sizeof(uint32_t) * MAX_CAMERAS * (PROBE_BATCH * PROBE_RAYS * 4 + PROBE_BANDS * (1 + PROBE_BATCH)),
         96 * MAX_SURFELS
     }};

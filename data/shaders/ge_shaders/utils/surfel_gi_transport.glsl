@@ -227,12 +227,7 @@ vec3 surfelGIHitBounce(vec3 position, vec3 normal, uint owner)
 
 const float SURFEL_TRACE_EPSILON = 1e-6;
 
-bool surfelRayCountsForRadiance(float signed_hit, float cutoff)
-{
-    return signed_hit == 0.0 || abs(signed_hit) >= cutoff;
-}
-
-vec4 surfelGISegment(vec3 origin, vec3 direction, float t_min, float limit, float radiance_cutoff, out float direct_luminance)
+vec4 surfelGISegment(vec3 origin, vec3 direction, float t_min, float limit, out float direct_luminance)
 {
     rayQueryEXT query;
     rayQueryInitializeEXT(query, u_tlas, gl_RayFlagsNoneEXT, RT_MASK_STATIC | RT_MASK_DYNAMIC,
@@ -249,8 +244,6 @@ vec4 surfelGISegment(vec3 origin, vec3 direction, float t_min, float limit, floa
     bool two_sided = hasRTAlphaTest(geometry.m_shading_type);
     if (!rayQueryGetIntersectionFrontFaceEXT(query, true) && !two_sided)
         return vec4(0.0, 0.0, 0.0, -hit);
-    if (hit < radiance_cutoff)
-        return vec4(0.0, 0.0, 0.0, hit);
     uvec2 cached = u_surfel_gi_materials[material];
     vec3 outgoing = unpackSurfelGIRGB(cached.y);
     if (!two_sided && cached.x == 0u)
@@ -308,15 +301,14 @@ float surfelTraceCellSize(vec3 position)
     return cell_size;
 }
 
-vec4 gameOfGoRule(float radius, float cell_size, vec3 origin, vec3 direction, out float direct_luminance)
+vec4 gameOfGoRule(float cell_size, vec3 origin, vec3 direction, out float direct_luminance)
 {
-    vec4 result = surfelGISegment(origin, direction, SURFEL_TRACE_EPSILON, 4.0 * cell_size,
-        getSurfelContactRadius(radius), direct_luminance);
+    vec4 result = surfelGISegment(origin, direction, SURFEL_TRACE_EPSILON, 4.0 * cell_size, direct_luminance);
     if (result.w == 0.0)
     {
         vec4 probe = lookupVolume(origin + direction * (3.0 * cell_size), direction, false);
         result.rgb = probe.rgb * probe.a;
-        direct_luminance = dot(result.rgb, vec3(0.2126, 0.7152, 0.0722));
+        direct_luminance = probe.a > 0.0 ? dot(result.rgb, vec3(0.2126, 0.7152, 0.0722)) : -1.0;
     }
     return result;
 }

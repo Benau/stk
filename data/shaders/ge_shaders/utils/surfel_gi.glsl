@@ -149,7 +149,7 @@ struct SurfelMotionSamples
     uint key;
     int change;
     uint squared_change;
-    uint count;
+    uint weight;
     uint red;
     uint green;
     uint blue;
@@ -161,7 +161,7 @@ layout(std430, set = SURFEL_SET, binding = 7) buffer SurfelCellSpawns
     SurfelMotionSamples u_motion_samples[2][SURFEL_CELL_COUNT];
     mat4 u_previous_surfel_projection;
     ivec4 u_previous_surfel_grid;
-    uint u_validation_rays[];
+    uvec2 u_validation_rays[];
 };
 
 // With the frame cache, the surfels which surfel_gi_trace.comp traces in the
@@ -291,6 +291,7 @@ const float SURFEL_STEPS_PER_SECOND = 60.0;
 // steps (a frame of a slower GPU is a sample which weighs more)
 const uint SURFEL_RAYS = 4u;
 const float SURFEL_MAX_SAMPLES = 64.0;
+const float SURFEL_MOTION_WEIGHT_SCALE = 4096.0;
 // Steps of samples a surfel needs to count fully, a new surfel has a noisy
 // mean
 const float SURFEL_CONFIDENT_SAMPLES = 8.0;

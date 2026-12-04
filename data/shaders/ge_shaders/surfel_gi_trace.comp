@@ -2,7 +2,12 @@
 layout(local_size_x = 64) in;
 #include "utils/surfel_gi_transport.glsl"
 
-vec4 traceSurfel(uint id, uint list, uint threads, uint sample_index, bool moving, float cell_size, out uint observation)
+float surfelHitWeight(float distance, float contact_radius)
+{
+    return exp2(-12.0 * max(0.0, 1.0 - distance / contact_radius));
+}
+
+vec4 traceSurfel(uint id, uint list, uint threads, uint sample_index, bool moving, float cell_size, out uvec2 observation, out float weight)
 {
     Surfel surfel = u_surfels[id];
     uint seed = id * 9781u;
@@ -17,47 +22,60 @@ vec4 traceSurfel(uint id, uint list, uint threads, uint sample_index, bool movin
     guide = guided > 0u ? normalize(guide) : surfel.m_normal;
     bool use_guide = sample_index < guided;
     uint strata = threads - guided;
-    uint previous_ray = moving ? u_validation_rays[id] : 0u;
-    vec3 prior_direction = moving ? DecodeNormal(unpackUnorm4x8(previous_ray).xy) : surfel.m_normal;
+    uvec2 previous_ray = moving && lighting[id].frame != 0u ? u_validation_rays[id] : uvec2(0u);
+    vec3 prior_direction = moving ? DecodeNormal(unpackUnorm4x8(previous_ray.x).xy) : surfel.m_normal;
     float prior_cosine = max(dot(prior_direction, surfel.m_normal), 0.0);
     uint rotation_index = moving ? min(uint(clamp(1.0 - prior_cosine * prior_cosine, 0.0, 1.0) * float(strata)), strata - 1u) + 2u :
         ((seed ^ (pc.m_frame * 2654435761u)) >> 16u);
     uint stratum = use_guide ? sample_index : (sample_index - guided + rotation_index) % strata;
     float radius = (float(stratum) + radial_shift) / float(use_guide ? guided : threads - guided);
     float turn = fract(rotation + float(use_guide ? sample_index : guided + stratum) * PHI);
-    observation = 0u;
+    observation = uvec2(0u);
     bool record = sample_index == threads - 1u;
-    bool replay = moving && sample_index == threads - 2u && unpackHalf2x16(previous_ray).y >= 0.0 &&
+    bool replay = moving && sample_index == threads - 2u && previous_ray.y != 0u &&
         prior_cosine > 0.0 && orientSurfelRay(id, prior_direction, offset);
     vec3 direction = cosineDirection(use_guide ? guide : surfel.m_normal, radius, 6.283185307 * turn);
     if (record)
     {
-        observation = packUnorm4x8(vec4(octUV(direction), 0.0, 0.0));
-        direction = DecodeNormal(unpackUnorm4x8(observation).xy);
+        observation.x = packUnorm4x8(vec4(octUV(direction), 0.0, 0.0));
+        direction = DecodeNormal(unpackUnorm4x8(observation.x).xy);
     }
     else if (replay)
         direction = prior_direction;
     float cosine = dot(direction, surfel.m_normal);
     if (cosine <= 0.0 || !orientSurfelRay(id, direction, offset))
     {
-        observation |= packHalf2x16(vec2(0.0, -1.0));
+        weight = 0.0;
         return vec4(0.0);
     }
     float pdf_ratio = cosine / mix(cosine, max(dot(direction, guide), 0.0), mixture);
     float direct_luminance;
-    vec4 result = gameOfGoRule(surfel.m_radius, cell_size, surfel.m_position + offset, direction, direct_luminance);
-    observation |= packHalf2x16(vec2(0.0, record || replay ? direct_luminance : -1.0));
+    vec3 origin = surfel.m_position + offset;
+    vec4 result = gameOfGoRule(cell_size, origin, direction, direct_luminance);
+    weight = direct_luminance < 0.0 ? 0.0 : 1.0;
+    if (weight > 0.0 && u_ssao && result.w != 0.0)
+        weight = surfelHitWeight(abs(result.w), getSurfelContactRadius(surfel.m_radius));
+    if ((record || replay) && weight > 0.0)
+        observation.y = packHalf2x16(vec2(direct_luminance, weight));
     return vec4(result.rgb * pdf_ratio, result.w);
 }
 
 shared vec4 samples[64];
-shared uint observations[64];
+shared float ray_weights[64];
+shared uvec2 observations[64];
 shared uint batch_ids[64u / SURFEL_RAYS];
 shared float batch_spacing[64u / SURFEL_RAYS];
 
 float rayPeak(vec3 radiance)
 {
     return max(radiance.r, max(radiance.g, radiance.b));
+}
+
+float retainedWeight(float previous, float nominal, float fraction, float response)
+{
+    float responsive = nominal * (1.0 - response) / max(response, 1e-8);
+    float aged = previous / (1.0 + max(response, nominal / SURFEL_MAX_SAMPLES));
+    return mix(aged, min(previous, responsive), fraction);
 }
 
 uint probeGuide(vec3 position, vec3 normal)
@@ -116,77 +134,94 @@ void main()
     {
         id = batch_ids[batch] & SURFEL_ID_MASK;
         moving = (batch_ids[batch] >> 31u) != 0u;
-        samples[lane] = traceSurfel(id, list, threads, sample_index, moving, batch_spacing[batch], observations[lane]);
+        samples[lane] = traceSurfel(id, list, threads, sample_index, moving, batch_spacing[batch], observations[lane], ray_weights[lane]);
     }
     barrier();
     if (!selected || sample_index != 0u)
         return;
-    float count = 0.0;
+    float count = float(threads);
+    float ray_weight = 0.0;
+    float squared_weights = 0.0;
     float radius = u_surfels[id].m_radius;
-    float cutoff = getSurfelContactRadius(radius);
     uint near_backfaces = 0u;
     vec3 sum = vec3(0.0);
     float energy = 0.0;
     vec3 brightest = vec3(0.0);
     float peak = 0.0;
     float runner_up = 0.0;
+    float peak_weight = 1.0;
     for (uint ray = 0u; ray < threads; ++ray)
     {
         vec4 result = samples[lane + ray];
         near_backfaces += uint(result.w < 0.0 && -result.w <= radius);
-        count += float(surfelRayCountsForRadiance(result.w, cutoff));
+        float weight = ray_weights[lane + ray];
+        if (weight == 0.0)
+            continue;
+        ray_weight += weight;
+        squared_weights += weight * weight;
         float value = rayPeak(result.rgb);
-        vec3 other = result.rgb;
+        vec3 weighted = result.rgb * weight;
+        vec3 other = weighted;
+        float other_weight = weight;
         if (value > peak)
         {
             runner_up = peak;
             peak = value;
             other = brightest;
-            brightest = result.rgb;
+            brightest = weighted;
+            other_weight = peak_weight;
+            peak_weight = weight;
         }
         else
             runner_up = max(runner_up, value);
         sum += other;
-        energy += dot(other, other);
+        energy += dot(other, other) / other_weight;
     }
     lighting[id].buried = uint(near_backfaces == threads);
-    float before = moving ? unpackHalf2x16(u_validation_rays[id]).y : -1.0;
+    uint last_measurement = moving ? u_validation_rays[id].y : 0u;
     u_validation_rays[id] = observations[lane + threads - 1u];
-    if (count == 0.0)
+    if (near_backfaces == threads || ray_weight == 0.0)
         return;
     uint previous = lighting[id].frame;
     float elapsed = max(pc.m_steps, 0.01) * float(clamp(pc.m_frame - previous, 1u, 64u));
     float motion_response = float(lighting[id].guide >> 24u) / 255.0 * exp2(-elapsed / 12.0);
     uint tail_state = previous != 0u ? lighting[id].ray_tail : 0u;
-    float tail = 2.0 * rayPeak(lighting[id].local_irradiance.rgb);
-    float limit = max(2.0 * runner_up + 0.02, tail);
+    vec3 history = lighting[id].local_irradiance.rgb;
+    float history_weight = lighting[id].local_irradiance.w;
+    float limit = max(2.0 * runner_up + 0.02, 2.0 * rayPeak(history));
+    if (ray_weight - peak_weight + history_weight * float(SURFEL_RAYS) < peak_weight)
+        limit = peak;
     vec3 clipped = brightest * min(1.0, limit / max(peak, 1e-8));
     sum += clipped;
-    energy += dot(clipped, clipped);
-    vec3 mean = sum / count;
-    float variance = max(energy / count - dot(mean, mean), 0.0) / max(count - 1.0, 1.0);
-    vec3 history = lighting[id].local_irradiance.rgb;
+    energy += dot(clipped, clipped) / peak_weight;
+    vec3 mean = sum / ray_weight;
+    float effective_count = ray_weight * ray_weight / squared_weights;
+    float degrees = max(effective_count - 1.0, 1.0);
+    float variance = max(energy / ray_weight - dot(mean, mean), 0.0) / degrees;
     lighting[id].previous_local = packSurfelGIRGB(history);
     uint paired = lane + threads - 2u;
-    float independent_count = count - float(surfelRayCountsForRadiance(samples[paired].w, cutoff));
-    if (moving && previous != 0u && unpackHalf2x16(observations[paired]).y >= 0.0 && independent_count > 0.0)
+    float independent_weight = ray_weight - ray_weights[paired];
+    if (moving && previous != 0u && last_measurement != 0u && observations[paired].y != 0u && independent_weight > 0.0)
     {
-        float after = unpackHalf2x16(observations[paired]).y;
+        vec2 prior_sample = unpackHalf2x16(last_measurement);
+        float before = prior_sample.x;
+        float after = unpackHalf2x16(observations[paired].y).x;
         float change = clamp(after - before, -64.0, 64.0);
         vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
-        vec3 batch_mean = mean + (brightest - clipped) / count;
         float noise = 0.025 + 0.12 * dot(history, luminance) + sqrt(variance);
-        vec3 independent = (count * batch_mean - samples[paired].rgb) / independent_count;
+        vec3 independent = (sum + (brightest - clipped) - samples[paired].rgb * ray_weights[paired]) / independent_weight;
+        float pair_weight = min(prior_sample.y, ray_weights[paired]);
+        float vote = min(pair_weight, independent_weight / (count - 1.0));
         float agreement = min(abs(change), sign(change) * dot(independent - history, luminance));
-        float confirmed = smoothstep(noise, 3.0 * noise, agreement);
+        float confirmed = vote * smoothstep(noise, 3.0 * noise, agreement);
         motion_response = max(motion_response, confirmed);
         if (change > 0.0 && confirmed > 0.0)
         {
             vec3 accepted = mix(clipped, brightest, confirmed);
-            energy += dot(accepted, accepted) - dot(clipped, clipped);
-            mean += (accepted - clipped) / count;
+            energy += (dot(accepted, accepted) - dot(clipped, clipped)) / peak_weight;
+            mean += (accepted - clipped) / ray_weight;
             clipped = accepted;
-            variance = max(energy / count - dot(mean, mean), 0.0) / max(count - 1.0, 1.0);
+            variance = max(energy / ray_weight - dot(mean, mean), 0.0) / degrees;
         }
         float paired_threshold = 0.005 + 0.02 * min(before, after);
         if (abs(change) <= paired_threshold)
@@ -197,8 +232,10 @@ void main()
             if (abs(change) <= noise)
                 change = 0.0;
             independent = mean;
+            vote = min(pair_weight, ray_weight / count);
         }
-        if (abs(change) > paired_threshold)
+        uint units = uint(round(clamp(vote, 0.0, 1.0) * SURFEL_MOTION_WEIGHT_SCALE));
+        if (units != 0u && abs(change) > paired_threshold)
         {
             uint key = surfelMotionSurface(id);
             uint slot = key & (SURFEL_CELL_COUNT - 1u);
@@ -206,13 +243,14 @@ void main()
             uint owner = atomicCompSwap(u_motion_samples[bank][slot].key, 0u, key);
             if (owner == 0u || owner == key)
             {
-                uvec3 rgb = uvec3(round(clamp(independent, 0.0, 64.0) * 1024.0));
+                vote = float(units) / SURFEL_MOTION_WEIGHT_SCALE;
+                uvec3 rgb = uvec3(round(clamp(independent, 0.0, 64.0) * float(units)));
                 atomicAdd(u_motion_samples[bank][slot].red, rgb.r);
                 atomicAdd(u_motion_samples[bank][slot].green, rgb.g);
                 atomicAdd(u_motion_samples[bank][slot].blue, rgb.b);
-                atomicAdd(u_motion_samples[bank][slot].count, 1u);
-                atomicAdd(u_motion_samples[bank][slot].change, int(round(change * 1024.0)));
-                atomicAdd(u_motion_samples[bank][slot].squared_change, uint(round(change * change * 32.0)));
+                atomicAdd(u_motion_samples[bank][slot].weight, units);
+                atomicAdd(u_motion_samples[bank][slot].change, int(round(change * vote * 1024.0)));
+                atomicAdd(u_motion_samples[bank][slot].squared_change, uint(round(change * change * vote * 32.0)));
             }
         }
     }
@@ -220,17 +258,21 @@ void main()
     if (motion_response > 0.0)
         pending *= mix(1.0, exp2(-0.5 * max(pc.m_steps, 0.01) * float(pc.m_frame - previous)), motion_response);
     vec3 excess = brightest - clipped;
-    float support = max(limit, count * rayPeak(mean)) + rayPeak(pending);
+    float support = max(limit * peak_weight, ray_weight * rayPeak(mean)) + rayPeak(pending);
     excess *= min(1.0, support / max(rayPeak(excess), 1e-8));
     pending += excess;
-    float release = min(1.0 - exp2(-count / 32.0),
-        count * (0.005 + rayPeak(mean)) / max(rayPeak(pending), 1e-8));
+    float release = min(1.0 - exp2(-effective_count / 32.0),
+        ray_weight * (0.005 + rayPeak(mean)) / max(rayPeak(pending), 1e-8));
     vec3 released = pending * release;
-    mean += released / count;
+    mean += released / ray_weight;
     lighting[id].ray_tail = packSurfelGIRGB(pending - released);
     float scale = min(1.0, 8.0 / max(dot(mean, vec3(0.2126, 0.7152, 0.0722)), 1e-5));
     mean *= scale;
     variance *= scale * scale;
+    float nominal = count / float(SURFEL_RAYS);
+    float incoming = ray_weight / float(SURFEL_RAYS);
+    float fraction = ray_weight / count;
+    float retained = 0.0;
     float blend = 1.0;
     vec3 short_irradiance = mean;
     if (previous != 0u)
@@ -240,27 +282,26 @@ void main()
         vec3 batch_delta = mean - history;
         float trend = max(0.0, dot(prior_delta, batch_delta));
         trend = min(trend, min(dot(prior_delta, prior_delta), dot(batch_delta, batch_delta)));
-        float rate = max(0.22, 1.0 - exp2(-elapsed / mix(4.0, 1.0, motion_response)));
+        float short_response = max(0.22, 1.0 - exp2(-elapsed / mix(4.0, 1.0, motion_response)));
+        float rate = incoming / max(incoming + retainedWeight(history_weight, nominal, fraction, short_response), 1e-8);
         short_irradiance = mix(prior, short_irradiance, rate);
         variance = mix(lighting[id].variance, variance, rate);
         float noise = 0.015 + sqrt(max(variance, 0.0));
         float change = smoothstep(0.4, 1.5, sqrt(trend) / noise);
         float response = 1.0 - exp2(-elapsed / mix(32.0, 2.0, change));
-        float batch = count / float(SURFEL_RAYS);
         if (lighting[id].anchor.w != 0u)
         {
             float carried = SURFEL_CONFIDENT_SAMPLES * mix(1.0, 0.5, change);
-            response = min(response, batch / (carried + batch));
+            response = min(response, nominal / (carried + nominal));
         }
         if (moving)
             response = mix(min(response, 1.0 - exp2(-elapsed / 24.0)), max(response, 1.0 - exp2(-elapsed)), motion_response);
-        float sample_weight = batch / (lighting[id].local_irradiance.w + batch);
-        blend = max(sample_weight, response);
-        float steady = max(sample_weight, 1.0 - exp2(-elapsed / 32.0));
-        mean = mix(short_irradiance, mean, mix(min(1.0, steady / blend), 1.0, motion_response));
+        retained = retainedWeight(history_weight, nominal, fraction, response);
+        blend = incoming / max(retained + incoming, 1e-8);
+        float steady = retainedWeight(history_weight, nominal, fraction, 1.0 - exp2(-elapsed / 32.0));
+        mean = mix(short_irradiance, mean, mix(min(1.0, (retained + incoming) / max(steady + incoming, 1e-8)), 1.0, motion_response));
     }
-    float confidence = min((previous == 0u ? 0.0 : lighting[id].local_irradiance.w) +
-        count / float(SURFEL_RAYS), SURFEL_MAX_SAMPLES);
+    float confidence = min(retained + incoming, SURFEL_MAX_SAMPLES);
     lighting[id].local_irradiance = vec4(mix(history, mean, blend), confidence);
     lighting[id].short_irradiance = packSurfelGIRGB(short_irradiance);
     lighting[id].variance = variance;

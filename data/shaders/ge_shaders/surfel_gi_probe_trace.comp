@@ -18,7 +18,7 @@ void main()
     float limit = max(1000.0, 4.0 * spacing);
     float direct_luminance;
     vec3 direction = probeRay(slot, lane);
-    vec4 ray = surfelGISegment(origin, direction, 0.0001, limit, 0.0, direct_luminance);
+    vec4 ray = surfelGISegment(origin, direction, 0.0001, limit, direct_luminance);
     if (ray.w == 0.0)
         ray.rgb = surfelGISky(direction);
     ray.w = ray.w == 0.0 ? 5.0 : clamp(ray.w / spacing, -4.0, 4.0);
