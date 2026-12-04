@@ -17,6 +17,7 @@
 #include "ge_vulkan_mesh_scene_node.hpp"
 #include "ge_vulkan_shadow_fbo.hpp"
 #include "ge_vulkan_skybox_renderer.hpp"
+#include "ge_vulkan_static_draw_batches.hpp"
 #include "ge_vulkan_target_group.hpp"
 #include "ge_vulkan_texture_descriptor.hpp"
 
@@ -274,10 +275,18 @@ void GEVulkanSceneManager::drawAll(irr::u32 flags)
         camera->update(cam);
         dc->prepare(camera);
         GEVulkanShadowFBO* sfbo = dc->getShadowFBO();
-        if (sfbo)
-            sfbo->prepare(camera, dc->getLightHandler());
-        m_static_scene->registerNodes(this, cam->getAbsoluteTransformation());
+        const GEVulkanStaticDrawBatches* batches = m_static_scene->registerNodes(this, cam->getAbsoluteTransformation());
+        if (batches)
+            camera->addSceneBounds(batches->getSource().getBounds());
         OnRegisterSceneNode();
+        if (sfbo)
+        {
+            sfbo->prepare(camera, dc->getLightHandler());
+            sfbo->prepareStaticBatches(batches ? batches->getSourcePtr() : NULL);
+            for (auto* node : m_shadow_nodes)
+                sfbo->addNode(node);
+            m_shadow_nodes.clear();
+        }
         dc->generate(vk);
         if (sfbo)
             sfbo->generate();
@@ -321,10 +330,13 @@ irr::u32 GEVulkanSceneManager::registerNodeForRendering(
         pass != irr::scene::ESNRP_SOLID))
         return 0;
 
-    dc->addNode(node);
-    GEVulkanShadowFBO* sfbo = dc->getShadowFBO();
-    if (sfbo)
-        sfbo->addNode(node);
+    if (node->getType() == irr::scene::ESNT_ANIMATED_MESH || node->getType() == irr::scene::ESNT_MESH)
+    {
+        m_current_entry->m_camera.addSceneBounds(node->getTransformedBoundingBox());
+        if (dc->getShadowFBO())
+            m_shadow_nodes.push_back(node);
+        dc->addNode(node);
+    }
     return 1;
 }   // registerNodeForRendering
 

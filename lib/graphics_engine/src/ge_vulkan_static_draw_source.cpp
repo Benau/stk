@@ -222,6 +222,7 @@ void GEVulkanStaticDrawSource::build(const GEVulkanStaticSceneManager& scene,
     }
     if (batches.empty())
         return;
+    m_bounds.reset(batches.begin()->second.front().m_min_edge);
 
     // One command for each batch, the sources of a command are contiguous
     // and the objects of the destination use the same indices
@@ -244,6 +245,8 @@ void GEVulkanStaticDrawSource::build(const GEVulkanStaticSceneManager& scene,
         command.firstInstance = sources.size();
         for (Source& source : batch.second)
         {
+            m_bounds.addInternalPoint(source.m_min_edge);
+            m_bounds.addInternalPoint(source.m_max_edge);
             source.m_command = commands.size() |
                 (source.m_command & SMALL_FLAG);
             sources.push_back(source);

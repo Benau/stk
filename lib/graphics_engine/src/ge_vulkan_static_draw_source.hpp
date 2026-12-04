@@ -3,6 +3,7 @@
 
 #include "ge_vma.hpp"
 #include "vulkan_wrapper.h"
+#include "aabbox3d.h"
 
 #include <cstdint>
 #include <map>
@@ -46,6 +47,7 @@ public:
 
 private:
     uint64_t m_mesh_generation;
+    irr::core::aabbox3df m_bounds;
 
     // Per entry of the static scene manager
     std::vector<bool> m_on_cpu;
@@ -102,6 +104,7 @@ public:
     bool isCurrent() const;
     // ------------------------------------------------------------------------
     bool isUsable() const                         { return !m_ranges.empty(); }
+    const irr::core::aabbox3df& getBounds() const          { return m_bounds; }
     // ------------------------------------------------------------------------
     bool onCPU(unsigned entry) const                { return m_on_cpu[entry]; }
     // ------------------------------------------------------------------------

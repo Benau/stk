@@ -7,7 +7,6 @@
 #include "ge_vulkan_draw_call.hpp"
 #include "ge_vulkan_lod_node.hpp"
 #include "ge_vulkan_scene_manager.hpp"
-#include "ge_vulkan_shadow_fbo.hpp"
 #include "ge_vulkan_static_draw_batches.hpp"
 #include "ge_vulkan_static_draw_source.hpp"
 #include "../source/Irrlicht/CEmptySceneNode.h"
@@ -239,16 +238,13 @@ void GEVulkanStaticSceneManager::collectShadowNodes(
 }   // collectShadowNodes
 
 // ----------------------------------------------------------------------------
-void GEVulkanStaticSceneManager::registerNodes(GEVulkanSceneManager* manager,
+const GEVulkanStaticDrawBatches* GEVulkanStaticSceneManager::registerNodes(GEVulkanSceneManager* manager,
     const core::matrix4& camera_transform)
 {
     GEVulkanDrawCall* dc = manager->getActiveDrawCall();
     // The entries which the GPU draws for this view are not registered, the
     // shadows of the view use the same draws (see GEVulkanShadowFBO)
     const GEVulkanStaticDrawBatches* batches = dc->prepareStaticBatches(*this);
-    GEVulkanShadowFBO* sfbo = dc->getShadowFBO();
-    if (sfbo)
-        sfbo->prepareStaticBatches(batches ? batches->getSourcePtr() : NULL);
     if (batches)
     {
         for (unsigned i : batches->getSourcePtr()->getCPUEntries())
@@ -271,6 +267,7 @@ void GEVulkanStaticSceneManager::registerNodes(GEVulkanSceneManager* manager,
             manager->registerNodeForRendering(node, scene::ESNRP_SOLID);
         }
     }
+    return batches;
 }   // registerNodes
 
 // ----------------------------------------------------------------------------
