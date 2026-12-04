@@ -745,7 +745,7 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
                 !getGEConfig()->m_light_scatter ? 0u : (m_vk->isGodRaysEnabled() ? 2u : 1u),
                 v, view_env != m_vk->getSkyBoxRenderer()->getDummyEnvDescriptorSet() };
             vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fog_view), &fog_view);
-            vkCmdDispatch(cmd, FOG_COLUMNS / 2, FOG_ROWS, 1);
+            vkCmdDispatch(cmd, FOG_COLUMNS, FOG_ROWS, 1);
         }
         for (unsigned i = 0; i < 4; i++)
             pc.m_rect[i] = vp.m_rect[i];
