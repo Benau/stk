@@ -200,7 +200,11 @@ vec4 lookupVolume(vec3 position, vec3 direction, bool surface, vec3 light_direct
     sky_visibility = 1.0;
     if (volume_info.x == 0u || surfelGIProbeCount() == 0)
         return vec4(0.0);
-    uint camera = volume_info.x == 1u ? 0u : closestGICamera(position);
+#ifdef SURFEL_GI_FOG_LOOKUP
+    uint camera = fog_view.index;
+#else
+    uint camera = closestGICamera(position);
+#endif
     vec2 light_coord = octUV(light_direction) * float(SURFEL_GI_LIGHT_INTERIOR) + 0.5;
     vec3 sum = vec3(0.0);
     float total = 0.0;

@@ -459,7 +459,7 @@ void GEVulkanSurfelGI::createPipelines()
     createPipeline("surfel_gi_trace_schedule.comp", &m_pipelines[PI_TRACE_SCHEDULE], &gather);
     createPipeline("surfel_gi_probe_trace.comp", &m_pipelines[PI_PROBE_TRACE], constants.getInfo());
     createPipeline("surfel_gi_probe_filter.comp", &m_pipelines[PI_PROBE_FILTER]);
-    createPipeline("surfel_gi_fog.comp", &m_pipelines[PI_FOG]);
+    createPipeline("surfel_gi_fog.comp", &m_pipelines[PI_FOG], constants.getInfo());
     createPipeline("surfel_gi_share.comp", &m_pipelines[PI_SHARE]);
     createPipeline("surfel_gi_upscale.comp", &m_pipelines[PI_UPSCALE], &gather);
 }   // createPipelines
@@ -733,7 +733,18 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         if (lights && lights->getFogDensity() > 0.0f)
         {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_FOG]);
-            vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(v), &v);
+            const VkDescriptorSet* view_env = vp.m_draw_call->getEnvDescriptorSet(m_vk);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout,
+                4, 1, view_env, 0, nullptr);
+            const auto& color = m_vk->getGodRaysColor();
+            struct FogView
+            {
+                float shaft_color[3];
+                uint32_t sources, index, has_map;
+            } fog_view = { { color.X, color.Y, color.Z },
+                !getGEConfig()->m_light_scatter ? 0u : (m_vk->isGodRaysEnabled() ? 2u : 1u),
+                v, view_env != m_vk->getSkyBoxRenderer()->getDummyEnvDescriptorSet() };
+            vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fog_view), &fog_view);
             vkCmdDispatch(cmd, FOG_COLUMNS / 2, FOG_ROWS, 1);
         }
         for (unsigned i = 0; i < 4; i++)

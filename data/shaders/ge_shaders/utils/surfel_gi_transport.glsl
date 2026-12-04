@@ -1,16 +1,6 @@
 #define SURFEL_SET 2
-#define MESH_TEXTURES_SET 3
 layout(set = 4, binding = 2) uniform samplerCube u_skybox;
-layout(set = 4, binding = 3) uniform sampler2DArrayShadow u_shadow_map;
-#include "camera.glsl"
-#include "constants_utils.glsl"
-#include "pbr_utils.glsl"
-#include "get_vertex_color.glsl"
-#include "sample_mesh_texture.glsl"
-#include "global_light_data.glsl"
-#include "pbr_light.glsl"
-#include "rt_utils.glsl"
-#include "rt_scene.glsl"
+#include "surfel_gi_shadow.glsl"
 #include "../../utils/rgb_conversion.frag"
 #include "rt_cutout_material.glsl"
 #include "surfel_gi.glsl"
@@ -24,27 +14,6 @@ layout(set = RT_SCENE_SET, binding = 4, std430) readonly buffer SurfelGIMaterial
 {
     uvec2 u_surfel_gi_materials[];
 };
-
-float surfelGISunMap(vec3 position, vec3 direction, out vec3 segment)
-{
-    segment = vec3(0.0);
-    bool mapped = (u_shadow_type & GST_SUN) != 0 && u_shadow_size > 0;
-    if (mapped && pc.m_has_skybox != 0u)
-    {
-        for (int cascade = 0; cascade < SUN_CASCADES; ++cascade)
-        {
-            vec4 clip = u_global_light.m_shadow_projection_view_matrix[cascade] * vec4(position, 1.0);
-            vec3 ndc = clip.xyz / clip.w;
-            if (clip.w > 0.0 && all(lessThan(abs(ndc.xy), vec2(1.0 - 4.0 / float(u_shadow_size)))) &&
-                ndc.z > 0.0 && ndc.z < 1.0)
-                return getShadowPCF(u_shadow_map, ndc.xy * 0.5 + 0.5, cascade, ndc.z);
-        }
-    }
-    if (!mapped && (u_rt_shadow_type & GST_SUN) == 0)
-        return 1.0;
-    segment = direction * RT_SHADOW_MAX;
-    return 0.0;
-}
 
 vec3 surfelGIPointIrradiance(int index, vec3 delta, out vec3 direction, out float distance_to_light)
 {
@@ -77,32 +46,6 @@ vec3 surfelGILocalLight(int index, vec3 position, vec3 normal)
     return light * max(dot(normal, direction), 0.0);
 }
 
-float surfelGILightMap(int index, vec3 position, vec3 origin, vec3 sun, out vec3 segment)
-{
-    if (index < 0)
-        return surfelGISunMap(position, sun, segment);
-    segment = vec3(0.0);
-    vec3 source = u_global_light.m_lights[index].m_position_radius.xyz;
-    if (pc.m_has_skybox != 0u && (u_shadow_type & GST_POINTLIGHT) != 0 &&
-        u_shadow_size > 0 && index < int(u_point_shadow_limit))
-        return sampleOmniShadow(index, source, position);
-    vec3 delta = source - origin;
-    if (dot(delta, delta) <= 1e-8)
-        return 1.0;
-    segment = delta;
-    return 0.0;
-}
-
-float surfelGITraceShadow(vec3 origin, vec3 segment)
-{
-    float range = length(segment);
-    rayQueryEXT shadow;
-    rayQueryInitializeEXT(shadow, u_tlas, gl_RayFlagsTerminateOnFirstHitEXT,
-        RT_MASK_STATIC | RT_MASK_DYNAMIC, origin, 0.0001, segment / range, range);
-    RT_PROCEED(shadow)
-    return rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
-}
-
 vec3 surfelGIDirect(vec3 position, vec3 normal, vec3 offset, bool two_sided)
 {
     vec3 sun = u_global_light.m_sun_direction;
@@ -117,10 +60,7 @@ vec3 surfelGIDirect(vec3 position, vec3 normal, vec3 offset, bool two_sided)
         vec3 origin = position + offset;
         if (two_sided && dot(offset, index < 0 ? sun : u_global_light.m_lights[index].m_position_radius.xyz - position) < 0.0)
             origin = position - offset;
-        vec3 shadow;
-        float visibility = surfelGILightMap(index, position, origin, sun, shadow);
-        if (any(notEqual(shadow, vec3(0.0))))
-            visibility = surfelGITraceShadow(origin, shadow);
+        float visibility = surfelGIShadowVisibility(index, position, origin, sun, pc.m_has_skybox != 0u);
         direct += visibility * light;
     }
     return direct * (1.0 / 3.14159265);

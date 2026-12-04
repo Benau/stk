@@ -1,14 +1,79 @@
+#extension GL_EXT_ray_query : require
 layout(local_size_x = 2, local_size_z = 32) in;
+
+layout(push_constant) uniform FogView
+{
+    vec3 shaft_color;
+    uint sources;
+    uint index;
+    uint has_map;
+} fog_view;
 
 #define SURFEL_SET 2
 #define SURFEL_GI_FOG_LOOKUP
-#include "utils/camera.glsl"
-#include "utils/global_light_data.glsl"
+#include "utils/surfel_gi_shadow.glsl"
 #include "utils/surfel_gi_volume.glsl"
 #include "utils/surfel_gi_fog.glsl"
 
-layout(push_constant) uniform FogView { uint index; } fog_view;
-shared vec4 segments[2][SURFEL_GI_FOG_SLICES];
+shared vec4 indirect_segments[2][SURFEL_GI_FOG_SLICES];
+shared vec3 direct_segments[2][SURFEL_GI_FOG_SLICES];
+
+float fogSampleDistance(float length_in_slice, float opacity, float fraction)
+{
+    return opacity < 0.001 ? length_in_slice * fraction :
+        -log(1.0 - opacity * fraction) / u_global_light.m_fog_density;
+}
+
+vec3 directScatter(vec3 start, vec3 ray, float length_in_slice, float opacity)
+{
+    vec3 sun = u_global_light.m_sun_color;
+    if (fog_view.sources == 2u)
+        sun = fog_view.shaft_color * (max(sun.r, max(sun.g, sun.b)) * u_global_light.m_sun_scatter / FOG_INV_FOUR_PI);
+    vec3 scatter = vec3(0.0);
+    bool has_map = fog_view.has_map != 0u;
+    if (any(greaterThan(sun, vec3(0.0))))
+    {
+        vec3 direction = u_global_light.m_sun_direction;
+        float visibility = 0.0;
+        for (int tap = 0; tap < 2; ++tap)
+        {
+            vec3 position = start + ray * fogSampleDistance(length_in_slice, opacity, (float(tap) + 0.5) * 0.5);
+            visibility += surfelGIShadowVisibility(-1, position, position, direction, has_map);
+        }
+        scatter = sun * (0.5 * visibility * opacity * fogPhase(dot(ray, direction)));
+    }
+    float density = u_global_light.m_fog_density;
+    for (int index = 0; index < u_global_light.m_light_count; ++index)
+    {
+        vec4 source = u_global_light.m_lights[index].m_position_radius;
+        vec4 color = u_global_light.m_lights[index].m_color_inverse_square_range;
+        vec3 relative = source.xyz - start;
+        float reach = color.w > 0.0 ? min(source.w, inversesqrt(color.w)) : source.w;
+        FogLightSegment segment;
+        if (!intersectFogLight(relative, ray, reach, length_in_slice, 1, segment))
+            continue;
+        int steps = int(clamp(ceil(8.0 * segment.angle_step), 2.0, 16.0));
+        segment.angle_step /= float(steps);
+        vec4 spot = u_global_light.m_lights[index].m_direction_scale_offset;
+        vec3 axis = vec3(spot.xy, sign(spot.z) * sqrt(max(1.0 - dot(spot.xy, spot.xy), 0.0)));
+        float sum = 0.0;
+        for (int tap = 0; tap < steps; ++tap)
+        {
+            float travel, light_distance;
+            float weight = sampleFogLight(segment, float(tap) + 0.5, ray, relative, source.w,
+                axis, spot.zw, density, travel, light_distance);
+            if (weight > 0.0)
+            {
+                vec3 position = start + travel * ray;
+                float visibility = light_distance <= 0.0001 ? 1.0 :
+                    surfelGIShadowVisibility(index, position, position, vec3(0.0), has_map);
+                sum += weight * visibility;
+            }
+        }
+        scatter += color.rgb * (20.0 * density * segment.angle_step / segment.height * sum);
+    }
+    return scatter;
+}
 
 void main()
 {
@@ -18,21 +83,27 @@ void main()
     vec4 view_ray = u_camera.m_inverse_projection_matrix * vec4(ndc, 1.0, 1.0);
     vec3 ray = normalize(mat3(u_camera.m_inverse_view_matrix) * (view_ray.xyz / view_ray.w));
     float begin = fogSliceDistance(slice);
-    float length_in_slice = fogSliceDistance(slice + 1) - begin;
+    float end = fogSliceDistance(slice + 1);
     float density = u_global_light.m_fog_density;
-    float depth = density * length_in_slice;
-    float mid = depth < 0.001 ? 0.5 * length_in_slice : -log(0.5 + 0.5 * exp(-depth)) / density;
-    vec3 position = u_camera.m_inverse_view_matrix[3].xyz + ray * (begin + mid);
-    float sky_visibility;
-    vec4 incoming = lookupVolume(position, ray, false, ray, sky_visibility, true);
-    float weight = exp(-density * begin) * fogOpacity(depth);
-    segments[gl_LocalInvocationID.x][slice] = vec4(incoming.rgb * incoming.a, 1.0) * weight;
+    float transmittance = exp(-density * begin);
+    float opacity = fogOpacity(density * (end - begin));
+    vec3 start = u_camera.m_inverse_view_matrix[3].xyz + begin * ray;
+    vec3 position = start + ray * fogSampleDistance(end - begin, opacity, 0.5);
+    vec4 incoming = lookupVolume(position, ray, false);
+    uint lane = gl_LocalInvocationID.x;
+    indirect_segments[lane][slice] = vec4(incoming.rgb, 1.0) * (incoming.a * transmittance * opacity);
+    direct_segments[lane][slice] = fog_view.sources == 0u ? vec3(0.0) :
+        transmittance * directScatter(start, ray, end - begin, opacity);
     barrier();
-    vec4 integrated = vec4(0.0);
+    vec4 indirect = vec4(0.0);
+    vec3 direct = vec3(0.0);
     for (int step = 0; step <= slice; ++step)
-        integrated += segments[gl_LocalInvocationID.x][step];
-    probe_layers[fog_view.index].fog[fogColumnOffset(column) + slice] =
-        packSurfelGIRGB(integrated.rgb / max(integrated.a, 1e-30));
+    {
+        indirect += indirect_segments[lane][step];
+        direct += direct_segments[lane][step];
+    }
+    vec3 light = indirect.rgb / max(indirect.a, 1e-30) + direct / fogOpacity(density * end);
+    probe_layers[fog_view.index].fog[fogColumnOffset(column) + slice] = packSurfelGIRGB(light);
     if (all(equal(gl_GlobalInvocationID, uvec3(0u))))
         probe_layers[fog_view.index].fog_viewport = u_camera.m_viewport;
 }

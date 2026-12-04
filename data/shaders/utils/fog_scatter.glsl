@@ -4,13 +4,14 @@ float fogOpacity(float optical_depth)
         1.0 - exp(-optical_depth);
 }
 
+const float FOG_ANISOTROPY = 0.7;
+const float FOG_INV_FOUR_PI = 0.07957747155;
+
 float fogPhase(float cosine)
 {
-    const float anisotropy = 0.7;
-    const float inv_four_pi = 0.07957747155;
-    float denom = 1.0 + anisotropy * anisotropy -
-        2.0 * anisotropy * clamp(cosine, -1.0, 1.0);
-    return inv_four_pi * (1.0 - anisotropy * anisotropy) * inversesqrt(denom) / denom;
+    float squared = FOG_ANISOTROPY * FOG_ANISOTROPY;
+    float denom = 1.0 + squared - 2.0 * FOG_ANISOTROPY * clamp(cosine, -1.0, 1.0);
+    return FOG_INV_FOUR_PI * (1.0 - squared) * inversesqrt(denom) / denom;
 }
 
 struct FogLightSegment

@@ -382,7 +382,7 @@ GEVulkanDeferredFBOSplit::GEVulkanDeferredFBOSplit(GEVulkanDriver* vk,
             m_glow_outline.reset();
         }
     }
-    if (supports_compute && getGEConfig()->m_light_scatter)
+    if (supports_compute && getGEConfig()->m_light_scatter && !m_surfel_gi)
     {
         try
         {
