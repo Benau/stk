@@ -593,7 +593,7 @@ void GEVulkanDeferredFBOSplit::initSplitGBufferDescriptor(GEVulkanDriver* vk)
 void GEVulkanDeferredFBOSplit::initSplitConvertColorDescriptor(
                                                             GEVulkanDriver* vk)
 {
-    std::array<VkDescriptorImageInfo, 4> image_infos = {};
+    std::array<VkDescriptorImageInfo, 5> image_infos = {};
     image_infos[0].sampler = vk->getSampler(GVS_NEAREST);
     image_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     image_infos[0].imageView =
@@ -653,6 +653,15 @@ void GEVulkanDeferredFBOSplit::initSplitConvertColorDescriptor(
                 image_infos[3].imageView = view;
         }
     }
+    image_infos[4].sampler = vk->getSampler(GVS_SKYBOX);
+    image_infos[4].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (m_ssao)
+    {
+        image_infos[4].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        image_infos[4].imageView = m_ssao->getSSILImageView();
+    }
+    else
+        image_infos[4].imageView = unused;
     createSamplerDescriptor(vk, image_infos.size(),
         &m_descriptor_layout[GVDFP_CONVERT_COLOR],
         &m_descriptor_pool[GVDFP_CONVERT_COLOR],
@@ -1044,10 +1053,16 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
         {
             if (multiple_viewports)
                 q.first->prepareViewport(m_vk, q.second->getViewPort(), cmd);
-            GEVulkanBloomRects bloom_rects;
-            q.first->renderDeferredConvertColor(m_vk, cmd,
-                has_bloom && m_bloom->getRects(q.first, &bloom_rects) ?
-                &bloom_rects : NULL);
+            GEVulkanBloomRects bloom_rects = {};
+            if (!has_bloom || !m_bloom->getRects(q.first, &bloom_rects))
+            {
+                const VkViewport vp = q.first->getRenderViewport(m_vk, q.second->getViewPort());
+                bloom_rects.m_viewport[0] = int32_t(vp.x);
+                bloom_rects.m_viewport[1] = int32_t(vp.y);
+                bloom_rects.m_viewport[2] = int32_t(vp.x) + int32_t(vp.width);
+                bloom_rects.m_viewport[3] = int32_t(vp.y) + int32_t(vp.height);
+            }
+            q.first->renderDeferredConvertColor(m_vk, cmd, &bloom_rects);
             if (bind_mesh_textures)
                 q.first->bindAllMaterials(cmd);
             else

@@ -2594,8 +2594,7 @@ void GEVulkanDrawCall::renderDeferredConvertColor(GEVulkanDriver* vk,
         m_deferred_layouts[GVDFP_CONVERT_COLOR], 0, 1,
         vk->getRTTTexture()->getDescriptorSet(GVDFP_CONVERT_COLOR), 0, NULL);
     GEVulkanFBOTexture* rtt = vk->getRTTTexture();
-    if (rtt->isSplit() &&
-        static_cast<GEVulkanDeferredFBOSplit*>(rtt)->hasBloom())
+    if (rtt->isSplit())
     {
         // Empty if this draw call has no valid bloom (see
         // deferred_convert_color.frag)
