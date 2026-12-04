@@ -8,6 +8,7 @@
 #include "ge_vulkan_draw_call.hpp"
 #include "ge_vulkan_driver.hpp"
 #include "ge_vulkan_environment_map.hpp"
+#include "ge_vulkan_light_handler.hpp"
 #include "ge_vulkan_rt_scene.hpp"
 #include "ge_vulkan_shader_manager.hpp"
 #include "ge_vulkan_skybox_renderer.hpp"
@@ -236,7 +237,7 @@ void GEVulkanSurfelGI::prepareProbeField(const std::vector<std::pair<GEVulkanDra
         if (++cameras == MAX_CAMERAS)
             break;
     }
-    const VkDeviceSize layer_size = sizeof(Probe) * PROBE_LEVEL_SIZE;
+    const VkDeviceSize layer_size = PROBE_LAYER_BYTES;
     const auto& limits = m_vk->getPhysicalDeviceProperties().limits;
     const unsigned capacity = unsigned((limits.maxStorageBufferRange - 80) / layer_size);
     const unsigned layers = std::min(cameras * levels, capacity);
@@ -458,6 +459,7 @@ void GEVulkanSurfelGI::createPipelines()
     createPipeline("surfel_gi_trace_schedule.comp", &m_pipelines[PI_TRACE_SCHEDULE], &gather);
     createPipeline("surfel_gi_probe_trace.comp", &m_pipelines[PI_PROBE_TRACE], constants.getInfo());
     createPipeline("surfel_gi_probe_filter.comp", &m_pipelines[PI_PROBE_FILTER]);
+    createPipeline("surfel_gi_fog.comp", &m_pipelines[PI_FOG]);
     createPipeline("surfel_gi_share.comp", &m_pipelines[PI_SHARE]);
     createPipeline("surfel_gi_upscale.comp", &m_pipelines[PI_UPSCALE], &gather);
 }   // createPipelines
@@ -727,6 +729,13 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
             continue;
         vp.m_draw_call->bindDataDescriptorSet(m_vk, cmd,
             VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 1);
+        const auto* lights = vp.m_draw_call->getLightHandler();
+        if (lights && lights->getFogDensity() > 0.0f)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_FOG]);
+            vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(v), &v);
+            vkCmdDispatch(cmd, FOG_COLUMNS / 2, FOG_ROWS, 1);
+        }
         for (unsigned i = 0; i < 4; i++)
             pc.m_rect[i] = vp.m_rect[i];
         vkCmdPushConstants(cmd, m_pipeline_layout,

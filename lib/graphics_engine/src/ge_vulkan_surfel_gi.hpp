@@ -132,11 +132,21 @@ private:
         float m_statistics[4];
         float m_offset[3];
         float m_proximity;
+        uint32_t m_mean_radiance;
         uint32_t m_light[6 * 6];
         uint32_t m_depth[14 * 14];
         float m_sky_visibility[4];
     };
-    static_assert(sizeof(Probe) == 992, "Probe must match the shader stride");
+    static_assert(sizeof(Probe) == 996, "Probe must match the shader stride");
+
+    enum : uint32_t
+    {
+        FOG_COLUMNS = 32,
+        FOG_ROWS = 16,
+        FOG_SLICES = 32,
+        PROBE_LAYER_BYTES = sizeof(Probe) * PROBE_LEVEL_SIZE + 4 * sizeof(float) +
+            FOG_COLUMNS * FOG_ROWS * FOG_SLICES * sizeof(uint32_t)
+    };
 
     unsigned m_probe_layers = MAX_CAMERAS;
     unsigned m_grid_probe_limit = 0;
@@ -187,6 +197,7 @@ private:
         PI_TRACE_SCHEDULE,
         PI_PROBE_TRACE,
         PI_PROBE_FILTER,
+        PI_FOG,
         PI_SHARE,
         PI_UPSCALE,
         PI_COUNT

@@ -24,8 +24,19 @@ struct IrradianceProbe
 struct ProbeRow
 {
     IrradianceProbe states[SURFEL_GI_CLIP_SIZE.x];
+    uint mean_radiance[SURFEL_GI_CLIP_SIZE.x];
     uint light[SURFEL_GI_LIGHT_WIDTH * SURFEL_GI_LIGHT_WIDTH][SURFEL_GI_CLIP_SIZE.x];
     uint depth[SURFEL_GI_CLIP_SIZE.x][SURFEL_GI_DEPTH_WIDTH * SURFEL_GI_DEPTH_WIDTH];
+};
+
+const ivec2 SURFEL_GI_FOG_GRID = ivec2(32, 16);
+const int SURFEL_GI_FOG_SLICES = 32;
+
+struct ProbeLayer
+{
+    vec4 fog_viewport;
+    uint fog[SURFEL_GI_FOG_GRID.x * SURFEL_GI_FOG_GRID.y * SURFEL_GI_FOG_SLICES];
+    ProbeRow rows[SURFEL_GI_LAYER / 16u];
 };
 
 #ifdef SURFEL_GI_FORWARD
@@ -36,16 +47,17 @@ layout(std430, set = SURFEL_SET, binding = 10) buffer ProbeField
 {
     vec4 volume_cameras[4];
     uvec4 volume_info;
-    ProbeRow probe_rows[];
+    ProbeLayer probe_layers[];
 };
 
-#define SURFEL_GI_PROBE(slot) probe_rows[(slot) / 16u].states[(slot) % 16u]
-#define SURFEL_GI_PROBE_LIGHT(slot, texel) probe_rows[(slot) / 16u].light[texel][(slot) % 16u]
-#define SURFEL_GI_PROBE_DEPTH(slot, texel) probe_rows[(slot) / 16u].depth[(slot) % 16u][texel]
+#define SURFEL_GI_ROW(slot) probe_layers[(slot) / SURFEL_GI_LAYER].rows[((slot) % SURFEL_GI_LAYER) / 16u]
+#define SURFEL_GI_PROBE(slot) SURFEL_GI_ROW(slot).states[(slot) % 16u]
+#define SURFEL_GI_PROBE_LIGHT(slot, texel) SURFEL_GI_ROW(slot).light[texel][(slot) % 16u]
+#define SURFEL_GI_PROBE_DEPTH(slot, texel) SURFEL_GI_ROW(slot).depth[(slot) % 16u][texel]
 
 uint surfelGIProbeCount()
 {
-    return uint(probe_rows.length()) * uint(SURFEL_GI_CLIP_SIZE.x);
+    return uint(probe_layers.length()) * SURFEL_GI_LAYER;
 }
 
 uint clipLevels(uint camera)
@@ -240,7 +252,11 @@ vec4 lookupVolume(vec3 position, vec3 direction, bool surface, vec3 light_direct
             float spatial_weight = tetrahedral ? tetra_weights[tap] : tri.x * tri.y * tri.z;
             float support = spatial_weight * visibility * visibility * visibility;
             float weight = support * (surface ? 0.08 + pow(max(0.5 - 0.5 * dot(axis, direction), 0.0), 2.0) : 1.0);
+#ifdef SURFEL_GI_FOG_LOOKUP
+            light += weight * unpackSurfelGIRGB(SURFEL_GI_ROW(slot).mean_radiance[slot % 16u]);
+#else
             light += weight * probeBilinear(slot, light_coord, false);
+#endif
             float sky = dot(SURFEL_GI_PROBE(slot).sky_visibility, vec4(light_direction, 1.0));
             blocked += weight * (1.0 - clamp(sky, 0.0, 1.0));
             weights += weight;
