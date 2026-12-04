@@ -52,6 +52,33 @@ bool hasSurfelPlacement(SurfelGather gathered)
         gathered.m_weight_sum >= SURFEL_PLACEMENT_SUPPORT;
 }
 
+vec3 surfelDepthNormal(ivec2 pixel, float depth, vec2 slope, vec3 shading)
+{
+    vec2 offset = vec2(pixel) + 0.5 - u_camera.m_viewport.xy - 0.5 * u_camera.m_viewport.zw;
+    vec4 clip_plane = vec4(-0.5 * u_camera.m_viewport.zw * slope, 1.0, dot(offset, slope) - depth);
+    vec3 plane = (clip_plane * u_camera.m_projection_view_matrix).xyz;
+    float squared = dot(plane, plane);
+    if (squared < 1e-20)
+        return shading;
+    plane *= inversesqrt(squared);
+    float agreement = dot(plane, shading);
+    return abs(agreement) >= 0.98 ? shading : (agreement < 0.0 ? -plane : plane);
+}
+
+vec3 surfelReceiverNormal(ivec2 pixel, float depth, vec3 shading)
+{
+    ivec2 low = max(pixel - 1, pc.m_rect.xy);
+    ivec2 high = min(pixel + 1, pc.m_rect.zw - 1);
+    vec2 previous = vec2(texelFetch(u_depth, ivec2(low.x, pixel.y), 0).x,
+        texelFetch(u_depth, ivec2(pixel.x, low.y), 0).x);
+    vec2 next = vec2(texelFetch(u_depth, ivec2(high.x, pixel.y), 0).x,
+        texelFetch(u_depth, ivec2(pixel.x, high.y), 0).x);
+    vec2 backward = mix(vec2(1.0), depth - previous, notEqual(low, pixel));
+    vec2 forward = mix(vec2(1.0), next - depth, notEqual(high, pixel));
+    vec2 slope = mix(forward, backward, lessThan(abs(backward), abs(forward)));
+    return any(greaterThan(abs(slope), vec2(0.03 * depth))) ? shading : surfelDepthNormal(pixel, depth, slope, shading);
+}
+
 // ----------------------------------------------------------------------------
 // False for the sky (reverse z, depth 0)
 bool loadSurfelPixel(ivec2 pixel, out SurfelPixel p)
@@ -67,7 +94,7 @@ bool loadSurfelPixel(ivec2 pixel, out SurfelPixel p)
     vec3 xpos = getPosFromUVDepth(vec3(vec2(pixel) + 0.5, depth),
         u_camera.m_viewport, u_camera.m_inverse_projection_matrix);
     p.m_position = (u_camera.m_inverse_view_matrix * vec4(xpos, 1.0)).xyz;
-    p.m_normal = DecodeNormal(texelFetch(u_normal, pixel, 0).xy);
+    p.m_normal = surfelReceiverNormal(pixel, depth, DecodeNormal(texelFetch(u_normal, pixel, 0).xy));
     vec3 camera = u_camera.m_inverse_view_matrix[3].xyz;
     float view_distance = length(p.m_position - camera);
     p.m_camera_distance = pc.m_camera_count == 1u ? view_distance : getSurfelCameraDistance(p.m_position);
