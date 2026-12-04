@@ -2,22 +2,18 @@
 #include "utils/get_vertex_color.glsl"
 #include "utils/spm_data.glsl"
 #include "utils/spm_layout.vert"
+#include "utils/skin_pose.glsl"
 #include "../utils/get_world_location.vert"
 
 void main()
 {
     int offset = u_object_buffer.m_objects[gl_InstanceIndex].m_skinning_offset;
-    mat4 joint_matrix =
-        v_weight[0] * u_skinning_matrices.m_mat[max(v_joint[0] + offset, 0)] +
-        v_weight[1] * u_skinning_matrices.m_mat[max(v_joint[1] + offset, 0)] +
-        v_weight[2] * u_skinning_matrices.m_mat[max(v_joint[2] + offset, 0)] +
-        v_weight[3] * u_skinning_matrices.m_mat[max(v_joint[3] + offset, 0)];
-    vec4 v_skinning_position = joint_matrix * vec4(v_position, 1.0);
+    mat4 joint_matrix = getSkinningMatrix(v_joint, v_weight, offset);
     vec4 v_world_position = getWorldPosition(
         u_object_buffer.m_objects[gl_InstanceIndex].m_translation,
         u_object_buffer.m_objects[gl_InstanceIndex].m_rotation,
         u_object_buffer.m_objects[gl_InstanceIndex].m_scale,
-        v_skinning_position.xyz);
+        getSkinnedVertexPosition(joint_matrix, v_position));
     f_world_position = v_world_position;
     gl_Position = u_camera.m_projection_view_matrix * v_world_position;
     f_vertex_color = v_color.zyxw * getVertexColor(
