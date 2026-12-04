@@ -48,7 +48,7 @@ struct GEGlobalLightBuffer
     irr::f32             m_sun_angle_tan_half;
     irr::core::vector3df m_sun_direction;
     // Density of the exponential fog of solid materials and light scattering
-    // (1 / (40 * (start + 0.001)), same as the OpenGL renderer), 0 = no fog
+    // The track's fog start represents one tenth of an optical depth, 0 density = no fog
     irr::f32             m_fog_density;
     // rgb: raw color of the fog (not converted to linear, same as OpenGL),
     // a: maximum amount of fog of transparent materials
@@ -307,7 +307,7 @@ void GEVulkanLightHandler::prepare()
         bool pixel_fog, range_fog;
         m_vk->getFog(fog_color, fog_type, start, end, max_fog, pixel_fog,
             range_fog);
-        buffer->m_fog_density = 1.0f / (40.0f * (start + 0.001f));
+        buffer->m_fog_density = 0.1f / (std::max(start, 0.0f) + 0.001f);
         buffer->m_fog_color.r = fog_color.getRed() / 255.0f;
         buffer->m_fog_color.g = fog_color.getGreen() / 255.0f;
         buffer->m_fog_color.b = fog_color.getBlue() / 255.0f;
