@@ -1,5 +1,9 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+#ifdef SUBGROUP_BALLOT
+#extension GL_KHR_shader_subgroup_ballot : require
+#endif
+
 #define SURFEL_SET 2
 #include "utils/surfel_gi_apply.glsl"
 #ifdef SHADER_STORAGE_IMAGE_EXTENDED_FORMATS
@@ -54,7 +58,28 @@ void finishLighting(SurfelPixel surface, inout vec4 gi)
     {
         vec3 world = surface.m_position;
         vec3 normal = surface.m_normal;
+#ifdef SUBGROUP_BALLOT
+        float radius = max(SURFEL_CELL_SIZE, 2.0 * getSurfelRadius(surface.m_camera_distance));
+        vec3 offset = world - subgroupBroadcastFirst(world);
+        vec3 first_normal = subgroupBroadcastFirst(normal);
+        bool compatible = dot(first_normal, normal) >= 0.995 && dot(offset, offset) < 0.04 * radius * radius &&
+            max(abs(dot(offset, normal)), abs(dot(offset, first_normal))) < 0.006 * radius;
+        vec4 probe = vec4(0.0);
+        if (subgroupElect() || !compatible)
+        {
+            float sky_visibility;
+            probe = lookupVolume(world, normal, true, normal, sky_visibility, true);
+            if (probe.a < 0.95)
+                probe = lookupVolume(world, normal, true);
+        }
+        vec4 first_probe = subgroupBroadcastFirst(probe);
+        if (compatible)
+            probe = first_probe;
+        float fill = (1.0 - gi.a) * probe.a;
+        gi = vec4((gi.rgb * gi.a + probe.rgb * fill) / max(gi.a + fill, 1e-6), gi.a + fill);
+#else
         gi = fillSurfelGI(gi, world, normal);
+#endif
     }
 }
 
@@ -235,6 +260,11 @@ void resolveTile(ivec2 first, int resolve_step)
         normal_x = vec4(encoded.x);
         normal_y = vec4(encoded.y);
     }
+    float reference_depth = 0.0;
+    vec3 reference_normal = vec3(0.0);
+    vec4 reference_light = vec4(0.0);
+    vec2 reference_contact = vec2(0.0);
+    uint reference_entry = ~0u;
     for (int index = 0; index < resolve_step * resolve_step; ++index)
     {
         ivec2 pixel = origin + ivec2(index % resolve_step, index / resolve_step);
@@ -249,10 +279,27 @@ void resolveTile(ivec2 first, int resolve_step)
             vec4 projected = base_view + float(index % resolve_step) * horizontal + float(index / resolve_step) * vertical + projection[2] * depth;
             vec3 view = projected.xyz / projected.w;
             uint entry = ~0u;
+            if (abs(depth - reference_depth) <= 0.008 * reference_depth && dot(normal, reference_normal) >= 0.98)
+            {
+                light = reference_light;
+                contact = reference_contact;
+                entry = reference_entry;
+                if (entry != ~0u)
+                    probe_pixels[entry] |= 1u << uint(index);
+            }
+            else
             {
                 vec2 slope = planeDepthSlope(normal, view, horizontal, vertical, projection[2], depth);
                 bool needs_probe = resolveLighting(pixel, depth, slope, normal, first, light, contact);
                 entry = deferProbe(needs_probe, light, uint(index), 1u << uint(index));
+                if (reference_depth == 0.0)
+                {
+                    reference_depth = depth;
+                    reference_normal = normal;
+                    reference_light = light;
+                    reference_contact = contact;
+                    reference_entry = entry;
+                }
             }
             storeSurface(pixel, view, light, contact, entry == ~0u);
         }
