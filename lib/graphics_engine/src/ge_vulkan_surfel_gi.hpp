@@ -146,7 +146,7 @@ private:
         FOG_ROWS = 16,
         FOG_SLICES = 32,
         PROBE_LAYER_BYTES = sizeof(Probe) * PROBE_LEVEL_SIZE + 4 * sizeof(float) +
-            FOG_COLUMNS * FOG_ROWS * FOG_SLICES * sizeof(uint32_t)
+            FOG_COLUMNS * FOG_ROWS * FOG_SLICES * 2 * sizeof(uint32_t)
     };
 
     unsigned m_probe_layers = MAX_CAMERAS;

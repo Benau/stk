@@ -20,10 +20,12 @@ void main()
     vec3 dir = back.xyz / back.w - front.xyz / front.w;
     o_color = texture(f_skybox_texture, dir);
 #ifdef SURFEL_GI_FORWARD
-    if (u_surfel_gi)
+    if (u_surfel_gi && u_global_light.m_fog_density > 0.0)
     {
         vec4 far_view = u_camera.m_inverse_projection_matrix * vec4(uv, 0.0, 1.0);
-        o_color.rgb = handleFog(o_color.rgb, far_view.xyz / far_view.w);
+        float distance_to_eye = length(far_view.xyz / far_view.w);
+        float opacity = trackFogOpacity(fogOpacity(u_global_light.m_fog_density * distance_to_eye));
+        o_color.rgb += opacity * trackFogColor(distance_to_eye, true);
     }
 #endif
 }

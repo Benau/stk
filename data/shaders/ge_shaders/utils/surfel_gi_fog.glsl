@@ -13,7 +13,7 @@ int fogColumnOffset(ivec2 column)
 #endif
 
 #ifndef SURFEL_SET
-vec3 trackFogColor(float distance_to_eye)
+vec3 trackFogColor(float distance_to_eye, bool sunlight_only)
 {
     vec3 albedo = u_global_light.m_fog_color.rgb;
 #ifdef SURFEL_GI_FORWARD
@@ -33,13 +33,14 @@ vec3 trackFogColor(float distance_to_eye)
                 fogOpacity(density * (end - begin)) * fogOpacity(density * end) / covered;
             vec2 uv = (gl_FragCoord.xy - u_camera.m_viewport.xy) / u_camera.m_viewport.zw;
             vec2 grid = clamp(uv * vec2(SURFEL_GI_FOG_GRID) - 0.5, vec2(0.0), vec2(SURFEL_GI_FOG_GRID - 1));
+            int field = sunlight_only ? 1 : 0;
             vec3 light = vec3(0.0);
             for (int tap = 0; tap < 4; ++tap)
             {
                 ivec2 corner = ivec2(tap & 1, tap >> 1);
                 int offset = fogColumnOffset(min(ivec2(grid) + corner, SURFEL_GI_FOG_GRID - 1));
-                vec3 before = unpackSurfelGIRGB(probe_layers[view].fog[offset + max(slice - 1, 0)]);
-                vec3 after = unpackSurfelGIRGB(probe_layers[view].fog[offset + slice]);
+                vec3 before = unpackSurfelGIRGB(probe_layers[view].fog[offset + max(slice - 1, 0)][field]);
+                vec3 after = unpackSurfelGIRGB(probe_layers[view].fog[offset + slice][field]);
                 vec2 weights = mix(1.0 - fract(grid), fract(grid), vec2(corner));
                 light += weights.x * weights.y * mix(before, after, clamp(fraction, 0.0, 1.0));
             }
@@ -48,7 +49,7 @@ vec3 trackFogColor(float distance_to_eye)
         return vec3(0.0);
     }
 #endif
-    return albedo;
+    return sunlight_only ? vec3(0.0) : albedo;
 }
 
 vec3 handleFog(vec3 hdr, vec3 view_position)
@@ -60,7 +61,7 @@ vec3 handleFog(vec3 hdr, vec3 view_position)
         float opacity = trackFogOpacity(fogOpacity(density * distance_to_eye));
 #ifdef SURFEL_GI_FORWARD
         if (u_surfel_gi)
-            return mix(hdr, trackFogColor(distance_to_eye), opacity);
+            return mix(hdr, trackFogColor(distance_to_eye, false), opacity);
 #endif
         hdr += u_global_light.m_fog_color.rgb * opacity;
     }
@@ -74,6 +75,6 @@ vec3 applyTransparentFog(vec3 color, vec3 world_position)
     float distance_to_eye = distance(u_camera.m_inverse_view_matrix[3].xyz, world_position);
     float opacity = trackFogOpacity(smoothstep(u_global_light.m_fog_range.x,
         u_global_light.m_fog_range.y, distance_to_eye));
-    return opacity > 0.0 ? mix(color, trackFogColor(distance_to_eye), opacity) : color;
+    return opacity > 0.0 ? mix(color, trackFogColor(distance_to_eye, false), opacity) : color;
 }
 #endif

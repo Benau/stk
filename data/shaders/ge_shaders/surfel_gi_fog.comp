@@ -15,8 +15,8 @@ layout(push_constant) uniform FogView
 #include "utils/surfel_gi_volume.glsl"
 #include "utils/surfel_gi_fog.glsl"
 
-shared vec4 indirect_segments[SURFEL_GI_FOG_SLICES];
-shared vec3 direct_segments[gl_WorkGroupSize.x][SURFEL_GI_FOG_SLICES];
+shared vec4 indirect_segments[SURFEL_GI_FOG_SLICES][gl_WorkGroupSize.x];
+shared vec4 direct_segments[SURFEL_GI_FOG_SLICES][gl_WorkGroupSize.x];
 
 float fogSampleDistance(float length_in_slice, float opacity, float fraction)
 {
@@ -30,25 +30,18 @@ vec3 fogRay(vec2 ndc)
     return normalize(mat3(u_camera.m_inverse_view_matrix) * (view_ray.xyz / view_ray.w));
 }
 
-vec3 sunScatter(vec3 start, vec3 ray, float length_in_slice, float opacity)
+float sunScatter(vec3 start, vec3 ray, float length_in_slice, float opacity, float stratum)
 {
-    vec3 sun = u_global_light.m_sun_color;
-    if (fog_view.sources == 2u)
-        sun = fog_view.shaft_color * (max(sun.r, max(sun.g, sun.b)) * u_global_light.m_sun_scatter / FOG_INV_FOUR_PI);
-    vec3 scatter = vec3(0.0);
-    bool has_map = fog_view.has_map != 0u;
-    if (any(greaterThan(sun, vec3(0.0))))
+    const int taps = 4;
+    vec3 direction = u_global_light.m_sun_direction;
+    float visibility = 0.0;
+    for (int tap = 0; tap < taps; ++tap)
     {
-        vec3 direction = u_global_light.m_sun_direction;
-        float visibility = 0.0;
-        for (int tap = 0; tap < 2; ++tap)
-        {
-            vec3 position = start + ray * fogSampleDistance(length_in_slice, opacity, (float(tap) + 0.5) * 0.5);
-            visibility += surfelGIShadowVisibility(-1, position, position, direction, has_map);
-        }
-        scatter = sun * (0.5 * visibility * opacity * fogPhase(dot(ray, direction)));
+        float fraction = (float(tap) + stratum) / float(taps);
+        vec3 position = start + ray * fogSampleDistance(length_in_slice, opacity, fraction);
+        visibility += surfelGIShadowVisibility(-1, position, position, direction, fog_view.has_map != 0u);
     }
-    return scatter;
+    return visibility / float(taps) * fogPhase(dot(ray, direction));
 }
 
 float integratePointLightRay(int index, vec3 start, vec3 ray, float length_in_slice,
@@ -58,7 +51,7 @@ float integratePointLightRay(int index, vec3 start, vec3 ray, float length_in_sl
     FogLightSegment segment;
     if (!intersectFogLight(relative, ray, reach, length_in_slice, 1, segment))
         return 0.0;
-    int steps = int(clamp(ceil(12.0 * segment.angle_step), 4.0, 24.0));
+    int steps = int(clamp(ceil(16.0 * segment.angle_step), 6.0, 32.0));
     segment.angle_step /= float(steps);
     float sum = 0.0;
     for (int tap = 0; tap < steps; ++tap)
@@ -135,33 +128,57 @@ void main()
     float transmittance = exp(-density * begin);
     float opacity = fogOpacity(density * (end - begin));
     uint lane = gl_LocalInvocationID.x;
-    vec3 scatter = vec3(0.0);
+    const vec2 offsets[4] = vec2[](vec2(-0.25, -0.75), vec2(0.75, -0.25),
+        vec2(-0.75, 0.25), vec2(0.25, 0.75));
+    vec3 ray = fogRay(ndc + offsets[lane] / vec2(SURFEL_GI_FOG_GRID));
+    vec3 start = u_camera.m_inverse_view_matrix[3].xyz + begin * ray;
+    float stratum = (float((3u * lane + uint(slice)) % gl_WorkGroupSize.x) + 0.5) / float(gl_WorkGroupSize.x);
+    float mass = transmittance * opacity / float(gl_WorkGroupSize.x);
+    const int probe_taps = 2;
+    vec4 indirect = vec4(0.0);
+    for (int tap = 0; tap < probe_taps; ++tap)
+    {
+        float fraction = (float(tap) + stratum) / float(probe_taps);
+        vec3 position = start + ray * fogSampleDistance(end - begin, opacity, fraction);
+        vec4 incoming = lookupVolume(position, ray, false);
+        indirect += vec4(incoming.rgb, 1.0) * incoming.a;
+    }
+    indirect_segments[slice][lane] = indirect * (mass / float(probe_taps));
+    vec3 sun = u_global_light.m_sun_color;
+    if (fog_view.sources == 2u)
+        sun = fog_view.shaft_color * (max(sun.r, max(sun.g, sun.b)) * u_global_light.m_sun_scatter / FOG_INV_FOUR_PI);
+    vec4 direct = vec4(0.0);
+    if (fog_view.sources != 0u)
+    {
+        if (any(greaterThan(sun, vec3(0.0))))
+            direct.a = mass * sunScatter(start, ray, end - begin, opacity, stratum);
+        direct.rgb = transmittance * pointScatter(ndc, begin, end);
+    }
+    direct_segments[slice][lane] = direct;
+    barrier();
     if (lane == 0u)
     {
-        vec3 ray = fogRay(ndc);
-        vec3 start = u_camera.m_inverse_view_matrix[3].xyz + begin * ray;
-        vec3 position = start + ray * fogSampleDistance(end - begin, opacity, 0.5);
-        vec4 incoming = lookupVolume(position, ray, false);
-        indirect_segments[slice] = vec4(incoming.rgb, 1.0) * (incoming.a * transmittance * opacity);
-        if (fog_view.sources != 0u)
-            scatter = sunScatter(start, ray, end - begin, opacity);
+        for (uint other = 1u; other < gl_WorkGroupSize.x; ++other)
+        {
+            indirect_segments[slice][0] += indirect_segments[slice][other];
+            direct_segments[slice][0] += direct_segments[slice][other];
+        }
     }
-    if (fog_view.sources != 0u)
-        scatter += pointScatter(ndc, begin, end);
-    direct_segments[lane][slice] = transmittance * scatter;
     barrier();
     if (lane != 0u)
         return;
-    vec4 indirect = vec4(0.0);
-    vec3 direct = vec3(0.0);
+    indirect = vec4(0.0);
+    direct = vec4(0.0);
     for (int step = 0; step <= slice; ++step)
     {
-        indirect += indirect_segments[step];
-        for (uint sample_lane = 0u; sample_lane < gl_WorkGroupSize.x; ++sample_lane)
-            direct += direct_segments[sample_lane][step];
+        indirect += indirect_segments[step][0];
+        direct += direct_segments[step][0];
     }
-    vec3 light = indirect.rgb / max(indirect.a, 1e-30) + direct / fogOpacity(density * end);
-    probe_layers[fog_view.index].fog[fogColumnOffset(column) + slice] = packSurfelGIRGB(light);
+    direct /= fogOpacity(density * end);
+    vec3 sunlight = sun * direct.a;
+    vec3 scene = indirect.rgb / max(indirect.a, 1e-30) + direct.rgb + sunlight;
+    probe_layers[fog_view.index].fog[fogColumnOffset(column) + slice] =
+        uvec2(packSurfelGIRGB(scene), packSurfelGIRGB(sunlight));
     if (all(equal(gl_GlobalInvocationID, uvec3(0u))))
         probe_layers[fog_view.index].fog_viewport = u_camera.m_viewport;
 }

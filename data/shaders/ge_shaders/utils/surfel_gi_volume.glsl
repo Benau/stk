@@ -36,7 +36,7 @@ const int SURFEL_GI_FOG_SLICES = 32;
 struct ProbeLayer
 {
     vec4 fog_viewport;
-    uint fog[SURFEL_GI_FOG_GRID.x * SURFEL_GI_FOG_GRID.y * SURFEL_GI_FOG_SLICES];
+    uvec2 fog[SURFEL_GI_FOG_GRID.x * SURFEL_GI_FOG_GRID.y * SURFEL_GI_FOG_SLICES];
     ProbeRow rows[SURFEL_GI_LAYER / 16u];
 };
 
