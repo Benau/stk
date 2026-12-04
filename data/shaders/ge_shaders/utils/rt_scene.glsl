@@ -31,6 +31,18 @@ struct RTGeometry
     float m_hue;
     uint m_vertex_color;
     uint m_flags;
+    uint m_owner;
+    uint m_surfel_gi_vertex_color;
+    uint m_deformed_position_word;
+    vec4 m_row0;
+    vec4 m_row1;
+    vec4 m_row2;
+    uvec4 m_surfel_gi_uv_bounds;
+    vec3 m_bounds_min;
+    uint m_skin_word;
+    vec3 m_bounds_max;
+    uint m_joint_range;
+    vec4 m_draw_rotation;
 };
 layout(set = RT_SCENE_SET, binding = 2, std430) readonly buffer RTGeometries
 {
@@ -66,6 +78,7 @@ const uint RT_MASK_DYNAMIC = 2u;
 // Same as GERTGeometry flags
 const uint RT_GEOMETRY_CACHE_VERTEX = 1;
 const uint RT_GEOMETRY_CACHE_INDEX = 2;
+const uint RT_GEOMETRY_STATIC = 4u;
 
 const float RT_RAY_MIN = 0.02;
 const float RT_RAY_MAX = 2000.0;
@@ -95,6 +108,18 @@ uint getRTVertexWord(RTGeometry geometry, uint vertex_index, uint word)
     if ((geometry.m_flags & RT_GEOMETRY_CACHE_VERTEX) != 0u)
         return u_mesh_cache[at];
     return u_rt_data[at];
+}
+
+vec3 getRTVertexPosition(RTGeometry geometry, uint vertex_index)
+{
+    if (geometry.m_deformed_position_word != ~0u)
+    {
+        uint word = geometry.m_deformed_position_word + vertex_index * 3u;
+        return uintBitsToFloat(uvec3(u_rt_data[word], u_rt_data[word + 1u],
+            u_rt_data[word + 2u]));
+    }
+    return uintBitsToFloat(uvec3(getRTVertexWord(geometry, vertex_index, 0u),
+        getRTVertexWord(geometry, vertex_index, 1u), getRTVertexWord(geometry, vertex_index, 2u)));
 }
 
 vec4 getRTVertexColor(RTGeometry geometry, uint vertex_index)
@@ -142,35 +167,44 @@ vec4 sampleHitTexture(int base, int layer, vec2 uv, float lod)
 // unlit.frag discard below 0.5 of the alpha of the texture and the vertex) is
 // confirmed if it isn't discarded, other geometries are opaque, so they're not
 // candidates
+bool hasRTAlphaTest(uint shading_type)
+{
+    return shading_type == RT_SHADING_ALPHATEST || shading_type == RT_SHADING_UNLIT ||
+        shading_type == RT_SHADING_GRASS;
+}
+
+vec3 getRTAlphaSample(RTGeometry geometry, uvec3 indices, vec3 bary)
+{
+    vec2 uv = getRTVertexUV(geometry, indices.x) * bary.x + getRTVertexUV(geometry, indices.y) * bary.y +
+        getRTVertexUV(geometry, indices.z) * bary.z;
+    float alpha = geometry.m_shading_type == RT_SHADING_GRASS ? 1.0 :
+        dot(bary, vec3(getRTVertexColor(geometry, indices.x).a, getRTVertexColor(geometry, indices.y).a,
+            getRTVertexColor(geometry, indices.z).a));
+    return vec3(uv, alpha);
+}
+
+bool passesRTAlphaMask(RTGeometry geometry, vec3 sample_point, float lod)
+{
+    if (geometry.m_shading_type != RT_SHADING_GRASS)
+    {
+        sample_point.xy += vec2(geometry.m_uv_shift_x, geometry.m_uv_shift_y);
+        sample_point.z *= getVertexColor(geometry.m_vertex_color).a;
+    }
+    int base = int(geometry.m_material_id) * TOTAL_MESH_TEXTURE_LAYER;
+    return sampleHitTexture(base, 0, sample_point.xy, lod).a * sample_point.z >= 0.5;
+}
+
 bool passesAlphaTest(uint geometry_index, uint primitive, vec2 b,
                      float hit_distance)
 {
     RTGeometry geometry = u_rt_geometries[geometry_index];
-    if (geometry.m_shading_type != RT_SHADING_ALPHATEST &&
-        geometry.m_shading_type != RT_SHADING_UNLIT &&
-        geometry.m_shading_type != RT_SHADING_GRASS)
+    if (!hasRTAlphaTest(geometry.m_shading_type))
         return true;
     vec3 bary = vec3(1.0 - b.x - b.y, b.x, b.y);
     uvec3 idx = uvec3(getRTIndex(geometry, primitive * 3u),
         getRTIndex(geometry, primitive * 3u + 1u),
         getRTIndex(geometry, primitive * 3u + 2u));
-    vec2 uv = getRTVertexUV(geometry, idx.x) * bary.x +
-        getRTVertexUV(geometry, idx.y) * bary.y +
-        getRTVertexUV(geometry, idx.z) * bary.z +
-        vec2(geometry.m_uv_shift_x, geometry.m_uv_shift_y);
-    // grass.vert has a white vertex color (the vertex color of the mesh is the
-    // weight of the wind)
-    float vertex_alpha = 1.0;
-    if (geometry.m_shading_type != RT_SHADING_GRASS)
-    {
-        vertex_alpha = (getRTVertexColor(geometry, idx.x).a * bary.x +
-            getRTVertexColor(geometry, idx.y).a * bary.y +
-            getRTVertexColor(geometry, idx.z).a * bary.z) *
-            getVertexColor(geometry.m_vertex_color).a;
-    }
-    float lod = clamp(log2(1.0 + hit_distance * 0.5), 0.0, 8.0);
-    int base = int(geometry.m_material_id) * TOTAL_MESH_TEXTURE_LAYER;
-    return sampleHitTexture(base, 0, uv, min(lod, 1.0)).a * vertex_alpha >= 0.5;
+    return passesRTAlphaMask(geometry, getRTAlphaSample(geometry, idx, bary), clamp(log2(1.0 + hit_distance * 0.5), 0.0, 1.0));
 }
 
 // A ray query can't be a parameter of a function, so it's a macro, the ray

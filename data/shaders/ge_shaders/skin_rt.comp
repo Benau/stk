@@ -15,6 +15,7 @@
 // color, 2 half uvs, 2 half uvs of the second uv and packed tangent) are
 // written
 #include "utils/rt_utils.glsl"
+#include "../utils/get_world_location.vert"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -22,6 +23,8 @@ layout(set = 0, binding = 0, std140) readonly buffer SkinningMatrices
 {
     mat4 m_mat[];
 } u_skinning_matrices;
+
+#include "utils/skin_pose.glsl"
 
 layout(set = 0, binding = 1, std430) readonly buffer RTMeshCache
 {
@@ -33,11 +36,14 @@ layout(set = 0, binding = 2, std430) writeonly buffer RTData
     uint u_rt_data[];
 };
 
+#include "utils/skin_influences.glsl"
+
 layout(push_constant, std430) uniform PushConstants
 {
     // The absolute transformation of the node (the memory of an irrlicht
     // matrix is a column major one of column vectors)
     mat4 m_world;
+    vec4 m_rotation;
     // First word of the static part of the first vertex in the mesh cache
     uint m_source_word;
     // First word of the joints and weights of the first vertex
@@ -63,28 +69,17 @@ void main()
     uint packed_tangent = u_mesh_cache[s + 7u];
     vec3 tangent = unpackSnorm1010102(packed_tangent).xyz;
 
-    uint k = pc.m_skin_word + i * 4u;
-    uint joints_01 = u_mesh_cache[k];
-    uint joints_23 = u_mesh_cache[k + 1u];
-    ivec4 joint = ivec4(int(joints_01 << 16u) >> 16, int(joints_01) >> 16,
-        int(joints_23 << 16u) >> 16, int(joints_23) >> 16);
-    vec2 weight_01 = unpackHalf2x16(u_mesh_cache[k + 2u]);
-    vec2 weight_23 = unpackHalf2x16(u_mesh_cache[k + 3u]);
-
-    mat4 joint_matrix =
-        weight_01.x * u_skinning_matrices.m_mat[max(joint[0] + pc.m_skinning_offset, 0)] +
-        weight_01.y * u_skinning_matrices.m_mat[max(joint[1] + pc.m_skinning_offset, 0)] +
-        weight_23.x * u_skinning_matrices.m_mat[max(joint[2] + pc.m_skinning_offset, 0)] +
-        weight_23.y * u_skinning_matrices.m_mat[max(joint[3] + pc.m_skinning_offset, 0)];
+    ivec4 joints;
+    vec4 weights;
+    readSkinInfluences(pc.m_skin_word, i, joints, weights);
+    mat4 joint_matrix = getSkinningMatrix(joints, weights, pc.m_skinning_offset);
     // The half weights can sum to slightly less or more than one. As in
     // spm_skinning.vert, apply the node translation once to the skinned xyz.
-    vec3 skinned_position = (joint_matrix * vec4(position, 1.0)).xyz;
+    vec3 skinned_position = getSkinnedVertexPosition(joint_matrix, position);
     vec3 world_position = (pc.m_world * vec4(skinned_position, 1.0)).xyz;
-    vec3 world_normal = normalize(
-        mat3(pc.m_world) * (joint_matrix * vec4(normal, 0.0)).xyz);
+    vec3 world_normal = normalize(rotateVector(pc.m_rotation, mat3(joint_matrix) * normal));
     // A mesh without tangents has a zero one
-    vec3 world_tangent =
-        mat3(pc.m_world) * (joint_matrix * vec4(tangent, 0.0)).xyz;
+    vec3 world_tangent = rotateVector(pc.m_rotation, mat3(joint_matrix) * tangent);
     if (dot(world_tangent, world_tangent) > 0.0)
         world_tangent = normalize(world_tangent);
 
