@@ -135,23 +135,6 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
     return mixed_color;
 }
 
-vec3 handleFog(vec3 hdr, vec3 xpos)
-{
-    // xpos is the view space position, density is 0 if there is no fog
-    float fog_density = u_global_light.m_fog_density;
-    if (fog_density > 0.0)
-    {
-        float distance_to_eye = length(xpos);
-        float opacity = fogOpacity(fog_density * distance_to_eye);
-#ifdef SURFEL_GI_FORWARD
-        if (u_surfel_gi)
-            return mix(hdr, trackFogColor(distance_to_eye), opacity);
-#endif
-        hdr += u_global_light.m_fog_color.rgb * opacity;
-    }
-    return hdr;
-}
-
 vec3 handlePBR(vec3 diffuse_color, vec3 pbr, vec4 world_position,
                vec3 world_normal)
 {

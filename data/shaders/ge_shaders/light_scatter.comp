@@ -416,5 +416,7 @@ void main()
         }
         scatter += light_color * (20.0 * density * segment.angle_step / segment.height * sum);
     }
+    float opacity = fogOpacity(density * scene_distance);
+    scatter *= opacity > 0.0 ? trackFogOpacity(opacity) / opacity : 0.0;
     imageStore(u_scatter, dst, vec4(u_global_light.m_fog_color.rgb * scatter, 0.0));
 }

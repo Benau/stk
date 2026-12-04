@@ -51,13 +51,29 @@ vec3 trackFogColor(float distance_to_eye)
     return albedo;
 }
 
+vec3 handleFog(vec3 hdr, vec3 view_position)
+{
+    float density = u_global_light.m_fog_density;
+    if (density > 0.0)
+    {
+        float distance_to_eye = length(view_position);
+        float opacity = trackFogOpacity(fogOpacity(density * distance_to_eye));
+#ifdef SURFEL_GI_FORWARD
+        if (u_surfel_gi)
+            return mix(hdr, trackFogColor(distance_to_eye), opacity);
+#endif
+        hdr += u_global_light.m_fog_color.rgb * opacity;
+    }
+    return hdr;
+}
+
 vec3 applyTransparentFog(vec3 color, vec3 world_position)
 {
     if (u_global_light.m_fog_density <= 0.0)
         return color;
     float distance_to_eye = distance(u_camera.m_inverse_view_matrix[3].xyz, world_position);
-    float opacity = min(smoothstep(u_global_light.m_fog_range.x, u_global_light.m_fog_range.y,
-        distance_to_eye), u_global_light.m_fog_color.a);
+    float opacity = trackFogOpacity(smoothstep(u_global_light.m_fog_range.x,
+        u_global_light.m_fog_range.y, distance_to_eye));
     return opacity > 0.0 ? mix(color, trackFogColor(distance_to_eye), opacity) : color;
 }
 #endif

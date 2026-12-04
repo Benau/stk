@@ -45,7 +45,7 @@ void main()
         eyedir, 1.0 - pbr.x, pbr.y, world_position.xyz);
 #ifdef SURFEL_GI_FORWARD
     if (u_surfel_gi && u_global_light.m_fog_density > 0.0)
-        light *= exp(-u_global_light.m_fog_density * length(xpos));
+        light *= 1.0 - trackFogOpacity(fogOpacity(u_global_light.m_fog_density * length(xpos)));
 #endif
     o_color = vec4(light, 1.0);
 }

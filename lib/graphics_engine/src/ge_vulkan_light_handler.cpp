@@ -50,15 +50,15 @@ struct GEGlobalLightBuffer
     // Density of the exponential fog of solid materials and light scattering
     // The track's fog start represents one tenth of an optical depth, 0 density = no fog
     irr::f32             m_fog_density;
-    // rgb: raw color of the fog (not converted to linear, same as OpenGL),
-    // a: maximum amount of fog of transparent materials
+    // Raw track RGBA (not converted to linear, same RGB as OpenGL)
     irr::video::SColorf  m_fog_color;
     irr::core::vector3df m_skytop_color;
     irr::u32             m_light_count;
     // Start and end of the linear fog of transparent materials
     irr::f32             m_fog_start;
     irr::f32             m_fog_end;
-    irr::f32             m_padding[2];
+    irr::f32             m_fog_max;
+    irr::f32             m_padding;
     //std::array<GELight, MAX_RENDERING_LIGHT> m_rendering_lights;
 };
 
@@ -307,11 +307,10 @@ void GEVulkanLightHandler::prepare()
         bool pixel_fog, range_fog;
         m_vk->getFog(fog_color, fog_type, start, end, max_fog, pixel_fog,
             range_fog);
-        buffer->m_fog_density = 0.1f / (std::max(start, 0.0f) + 0.001f);
-        buffer->m_fog_color.r = fog_color.getRed() / 255.0f;
-        buffer->m_fog_color.g = fog_color.getGreen() / 255.0f;
-        buffer->m_fog_color.b = fog_color.getBlue() / 255.0f;
-        buffer->m_fog_color.a = max_fog;
+        buffer->m_fog_color = video::SColorf(fog_color);
+        buffer->m_fog_max = core::clamp(max_fog, 0.0f, 1.0f);
+        if (buffer->m_fog_max > 0.0f && fog_color.getAlpha() != 0)
+            buffer->m_fog_density = 0.1f / (std::max(start, 0.0f) + 0.001f);
         buffer->m_fog_start = start;
         buffer->m_fog_end = end;
     }

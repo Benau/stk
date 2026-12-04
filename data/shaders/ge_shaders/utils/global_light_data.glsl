@@ -18,11 +18,17 @@ layout(std140, set = 1, binding = 3) uniform GlobalLightBuffer
     // Exponential fog of solid materials (deferred lighting) and the density
     // of the volumetric light scattering (light_scatter.comp), 0 = no fog
     float m_fog_density;
-    // rgb: fog color, a: maximum amount of fog of transparent materials
+    // Authored fog color and its opacity
     vec4  m_fog_color;
     vec3  m_skytop_color;
     int   m_light_count;
     // x: start, y: end (linear fog of transparent materials)
-    vec4  m_fog_range;
+    vec2  m_fog_range;
+    float m_fog_max;
     LightData m_lights[MAX_RENDERING_LIGHT];
 } u_global_light;
+
+float trackFogOpacity(float opacity)
+{
+    return min(opacity, u_global_light.m_fog_max) * u_global_light.m_fog_color.a;
+}
