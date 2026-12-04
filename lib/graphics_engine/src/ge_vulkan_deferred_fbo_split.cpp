@@ -134,9 +134,7 @@ VkFramebuffer createFramebuffer(VkDevice device, VkRenderPass render_pass,
 
 // ----------------------------------------------------------------------------
 // Allocates one descriptor set with count combined image samplers (binding 0
-// to count - 1) in the given slot. With trace_output, it also has a storage
-// image (binding count) and a storage buffer (count + 1) for the compute
-// shaders, copies of the bindings 0 and 1 of that set
+// to count - 1) in the given slot
 void createSamplerDescriptor(GEVulkanDriver* vk, unsigned count,
                              VkDescriptorSetLayout* layout,
                              VkDescriptorPool* pool, VkDescriptorSet* set,
@@ -900,6 +898,11 @@ void GEVulkanDeferredFBOSplit::createRTT()
 }   // createRTT
 
 // ----------------------------------------------------------------------------
+VkBuffer GEVulkanDeferredFBOSplit::getSurfelGIProbeField() const
+{
+    return m_surfel_gi ? m_surfel_gi->getProbeField() : VK_NULL_HANDLE;
+}
+
 void GEVulkanDeferredFBOSplit::prepareSurfelGI(const std::vector<std::pair<GEVulkanDrawCall*, GEVulkanCamera*> >& views)
 {
     if (m_surfel_gi)
@@ -947,7 +950,7 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
                 q.first->bindAllMaterials(cmd);
             else
                 rebind_base_vertex = true;
-            q.first->updateDataDescriptorSets(m_vk, q.second);
+            q.first->updateDataDescriptorSets(m_vk, q.second, getSurfelGIProbeField());
             q.first->prepareViewport(m_vk, q.second->getViewPort(), cmd);
             if (q.first->doDepthOnlyRenderingFirst())
             {

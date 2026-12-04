@@ -3052,7 +3052,8 @@ void GEVulkanDriver::buildCommandBuffers()
             {
                 sfbo->dispatchStaticBatches(getCurrentCommandBuffer(),
                     p.second);
-                sfbo->render(getCurrentCommandBuffer(), p.second);
+                sfbo->render(getCurrentCommandBuffer(), p.second,
+                    g->m_target ? g->m_target->getSurfelGIProbeField() : VK_NULL_HANDLE);
             }
         }
     }

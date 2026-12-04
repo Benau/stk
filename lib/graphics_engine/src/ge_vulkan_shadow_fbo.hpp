@@ -100,7 +100,7 @@ public:
     // ------------------------------------------------------------------------
     void uploadDynamicData(VkCommandBuffer cmd, bool& has_indirect);
     // ------------------------------------------------------------------------
-    void render(VkCommandBuffer cmd, GEVulkanCamera* cam);
+    void render(VkCommandBuffer cmd, GEVulkanCamera* cam, VkBuffer probe_field);
     // ------------------------------------------------------------------------
     virtual irr::core::matrix4 getShadowProjectionViewMatrix(
                                                           unsigned layer) const

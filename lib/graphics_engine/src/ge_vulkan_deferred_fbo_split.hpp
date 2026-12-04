@@ -182,6 +182,7 @@ public:
     // Same for the global illumination which the lighting pass samples (the
     // sixth binding of GVDFP_HDR)
     bool hasSurfelGI() const                    { return m_surfel_gi != NULL; }
+    VkBuffer getSurfelGIProbeField() const override;
     void prepareSurfelGI(const std::vector<std::pair<GEVulkanDrawCall*, GEVulkanCamera*> >& views);
     // ------------------------------------------------------------------------
     // Same for the reflection of the solid materials (the seventh binding of
