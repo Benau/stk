@@ -288,20 +288,6 @@ GEVulkanDeferredFBOSplit::GEVulkanDeferredFBOSplit(GEVulkanDriver* vk,
     bool supports_compute = GEVulkanFeatures::supportsComputeInMainQueue();
     // Before the descriptor of the g-buffer, which has the result of it (the
     // lighting pass samples it)
-    if (supports_compute && getGEConfig()->m_ssao)
-    {
-        try
-        {
-            m_ssao.reset(new GEVulkanSSAO(vk, getSize(), m_depth_texture,
-                m_attachments[GVDFT_NORMAL]));
-        }
-        catch (const std::exception& e)
-        {
-            GE::logMessage(GE::GLL_ERROR,
-                "Failed to initialize ambient occlusion: %s", e.what());
-            m_ssao.reset();
-        }
-    }
     // Also before the descriptor of the g-buffer (it's sampled by the lighting
     // pass), inactive if it can't be used
     {
@@ -345,6 +331,20 @@ GEVulkanDeferredFBOSplit::GEVulkanDeferredFBOSplit(GEVulkanDriver* vk,
             if (m_attachments[GVDFT_VERTEX_NORMAL])
                 m_attachments[GVDFT_VERTEX_NORMAL]->drop();
             m_attachments[GVDFT_VERTEX_NORMAL] = NULL;
+        }
+    }
+    if (supports_compute && getGEConfig()->m_ssao)
+    {
+        try
+        {
+            m_ssao.reset(new GEVulkanSSAO(vk, getSize(), m_depth_texture,
+                m_attachments[GVDFT_NORMAL], m_attachments[GVDFT_HDR],
+                m_attachments[GVDFT_COLOR], m_surfel_gi ? m_surfel_gi->getContactView() : VK_NULL_HANDLE));
+        }
+        catch (const std::exception& e)
+        {
+            GE::logMessage(GE::GLL_ERROR, "Failed to initialize ambient occlusion: %s", e.what());
+            m_ssao.reset();
         }
     }
     // Also before the descriptor of the g-buffer (it's sampled by the lighting
@@ -984,16 +984,14 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
         m_light_scatter->render(cmd, p);
     // And the light shafts of the sun (compute shaders only)
     const bool has_god_rays = m_god_rays && m_god_rays->render(cmd, p);
-    // And the ambient occlusion which the lighting pass samples (compute
-    // shaders only)
-    if (m_ssao)
-        m_ssao->render(cmd, p);
     // And the visibility of the ray traced shadows (the sun)
     if (m_rt_shadow)
         m_rt_shadow->render(cmd, p);
     // And the diffuse global illumination of the surfels
     if (m_surfel_gi)
         m_surfel_gi->render(cmd, p);
+    if (m_ssao)
+        m_ssao->render(cmd, p);
     // And the reflection of the glossy solid materials, the screen space one
     // (if the output of the previous frame is there) or the ray traced one
     if (m_solid_reflection)

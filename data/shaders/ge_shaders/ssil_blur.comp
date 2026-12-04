@@ -1,0 +1,11 @@
+// One direction (pc.m_misc.yz) of the blur of the half size indirect light of
+// GEVulkanSSAO (ssil.comp), the same as ssao_blur.comp: it doesn't blur over
+// the edges of the depth and never reads outside of the rect of the viewport.
+// u_depth is the depth chain, the depth of a pixel is the one of the first
+// pixel of its 2x2 block (where the light was evaluated).
+//
+// It's wider than the blur of the occlusion (the light of a pixel comes from
+// fewer samples than its occlusion), pc.m_params.w is the scale of the blur
+// relative to the reference height, like the other blurs
+#define SSIL_BLUR
+#include "utils/ssao_bilateral_blur.glsl"
