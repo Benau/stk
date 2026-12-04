@@ -330,14 +330,23 @@ GEVulkanDeferredFBOSplit::GEVulkanDeferredFBOSplit(GEVulkanDriver* vk,
     {
         try
         {
+            VkFormat format = vk->findSupportedFormat({ VK_FORMAT_R8G8_UNORM,
+                VK_FORMAT_R8G8B8A8_UNORM }, VK_IMAGE_TILING_OPTIMAL,
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+            m_attachments[GVDFT_VERTEX_NORMAL] = new GEVulkanAttachmentTexture(vk,
+                getSize(), format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT);
             m_surfel_gi.reset(new GEVulkanSurfelGI(vk, getSize(),
-                m_depth_texture, m_attachments[GVDFT_NORMAL]));
+                m_depth_texture, m_attachments[GVDFT_VERTEX_NORMAL]));
         }
         catch (const std::exception& e)
         {
             GE::logMessage(GE::GLL_ERROR,
                 "Failed to initialize global illumination: %s", e.what());
             m_surfel_gi.reset();
+            if (m_attachments[GVDFT_VERTEX_NORMAL])
+                m_attachments[GVDFT_VERTEX_NORMAL]->drop();
+            m_attachments[GVDFT_VERTEX_NORMAL] = NULL;
         }
     }
     // Also before the descriptor of the g-buffer (it's sampled by the lighting
@@ -694,11 +703,23 @@ void GEVulkanDeferredFBOSplit::createRTT()
                 VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
         };
-        std::array<VkAttachmentReference, 2> color_references =
-            {{
+        std::vector<VkAttachmentReference> color_references =
+            {
                 { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
                 { 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }
-            }};
+            };
+        std::vector<VkImageView> views = {
+            (VkImageView)m_attachments[GVDFT_COLOR]->getTextureHandler(),
+            (VkImageView)m_attachments[GVDFT_NORMAL]->getTextureHandler(),
+            (VkImageView)m_depth_texture->getTextureHandler() };
+        if (m_attachments[GVDFT_VERTEX_NORMAL])
+        {
+            auto* normals = m_attachments[GVDFT_VERTEX_NORMAL];
+            desc.push_back(makeAttachment(normals->getInternalFormat(), VK_ATTACHMENT_LOAD_OP_CLEAR,
+                VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+            color_references.push_back({ 3, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL });
+            views.push_back((VkImageView)normals->getTextureHandler());
+        }
         VkAttachmentReference depth_reference =
             { 2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
         VkSubpassDescription subpass = {};
@@ -738,12 +759,7 @@ void GEVulkanDeferredFBOSplit::createRTT()
             subpass, deps, "GVDSP_GBUFFER");
 
         m_rtt_frame_buffer[GVDSP_GBUFFER] = createFramebuffer(device,
-            m_rtt_render_pass[GVDSP_GBUFFER],
-            {
-                (VkImageView)m_attachments[GVDFT_COLOR]->getTextureHandler(),
-                (VkImageView)m_attachments[GVDFT_NORMAL]->getTextureHandler(),
-                (VkImageView)m_depth_texture->getTextureHandler()
-            }, getSize(), "GVDSP_GBUFFER");
+            m_rtt_render_pass[GVDSP_GBUFFER], views, getSize(), "GVDSP_GBUFFER");
     }
 
     // GVDSP_LIGHTING: hdr, depth is only read (depth test of point lights and
@@ -915,9 +931,9 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
 
     // 1. g-buffer
     {
-        std::array<VkClearValue, 3> clears = {};
+        std::array<VkClearValue, 4> clears = {};
         clears[2].depthStencil = {0.0f, 0};
-        beginPass(cmd, GVDSP_GBUFFER, GVDSP_GBUFFER, clears.size(),
+        beginPass(cmd, GVDSP_GBUFFER, GVDSP_GBUFFER, m_attachments[GVDFT_VERTEX_NORMAL] ? 4 : 3,
             clears.data());
         for (auto& q : p)
         {
