@@ -32,17 +32,17 @@ layout(push_constant) uniform PushConstants
 #include "utils/constants_utils.glsl"
 #include "utils/global_light_data.glsl"
 #include "utils/unproject_position.glsl"
+#include "../utils/fog_scatter.glsl"
 
 // Volumetric light scattering is accumulated at half resolution along each
-// camera ray. The sun is integrated with 24 jittered, quadratically
+// camera ray. The sun is integrated with 12 jittered, quadratically
 // distributed steps, attenuated by exponential fog, the Henyey-Greenstein
 // phase function and the sun shadow. Point and spot lights are integrated in
 // 16 steps over the part of each ray inside their light sphere. A light with
 // a shadow uses jittered equiangular sampling, so the samples follow the light
 // and the shadowed shape does not depend on the camera distance (uniform steps
 // from the camera alias against thin shadows and look like waves when the
-// camera moves). A light without a shadow has a smooth integrand, which uniform
-// steps handle well and cheaper.
+// camera moves). A light without a shadow uses the midpoint of each angle step.
 //
 // Each 16x16 tile first collects the lights whose spheres intersect its view
 // frustum, so most pixels loop over few lights or none. The result is blurred
@@ -134,17 +134,6 @@ vec4 getOmniShadowCoord(int light_id, vec3 world_pos, vec3 light_to_pos,
         vec4(biased_pos, 1.0), float(layer), valid);
 }
 
-// Henyey-Greenstein phase function, cos_theta is the cosine between the
-// direction of the ray and the one where the light comes from (the direction
-// toward the sun for the sun), g is the anisotropy (0 is isotropic)
-float phaseHG(float cos_theta, float g)
-{
-    const float pi = 3.14159265359;
-    float g2 = g * g;
-    return (1.0 - g2) / (4.0 * pi *
-        pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1.0e-4), 1.5));
-}
-
 float interleavedGradientNoise(vec2 p)
 {
     return fract(52.9829189 * fract(dot(p,
@@ -181,17 +170,16 @@ vec3 getSunDirection()
 vec3 sunScatter(vec3 ray_dir, float scene_distance, vec2 pixel)
 {
     const float density = u_global_light.m_fog_density;
-    float far_distance = min(scene_distance,
-        max(u_global_light.m_fog_range.y, 1.0));
-    far_distance = min(far_distance, 6.0 / max(density, 1.0e-8));
+    float far_distance = min(scene_distance, 6.0 / max(density, 1.0e-8));
     if (far_distance <= 0.0)
         return vec3(0.0);
 
-    const vec3 sun_radiance = u_global_light.m_sun_color *
-        (u_global_light.m_sun_scatter * 7.5) * getLightShaftColor();
+    const vec3 sun = u_global_light.m_sun_color;
+    const float sun_energy = max(sun.r, max(sun.g, sun.b)) * u_global_light.m_sun_scatter;
+    const vec3 sun_radiance = (4.0 * 3.14159265 * sun_energy) * getLightShaftColor();
     const vec3 world_ray_dir = normalize(
         (u_camera.m_inverse_view_matrix * vec4(ray_dir, 0.0)).xyz);
-    const float phase = phaseHG(dot(world_ray_dir, getSunDirection()), 0.7);
+    const float phase = fogPhase(dot(world_ray_dir, getSunDirection()));
     const vec3 scatter_radiance = sun_radiance * phase;
 
     // The cascades are in s_shadow_matrix with this condition, see main()
@@ -201,8 +189,7 @@ vec3 sunScatter(vec3 ray_dir, float scene_distance, vec2 pixel)
     // No sun shadows: integrate homogeneous fog analytically.
     if (!shadow_enabled)
     {
-        return scatter_radiance *
-            (1.0 - exp(-density * far_distance));
+        return scatter_radiance * fogOpacity(density * far_distance);
     }
 
     vec3 scatter = vec3(0.0);
@@ -242,8 +229,7 @@ vec3 sunScatter(vec3 ray_dir, float scene_distance, vec2 pixel)
             float segment_transmittance = exp(-extinction);
 
             // Exact integrated extinction over this segment.
-            float weight = transmittance *
-                (1.0 - segment_transmittance);
+            float weight = transmittance * fogOpacity(extinction);
 
             float shadow = valid[k] ? shadows[k] : 1.0;
             scatter += scatter_radiance * shadow * weight;
@@ -351,13 +337,11 @@ void main()
     ivec2 full = clamp(dst * 2 + 1, pc.m_rect.xy, pc.m_rect.zw - 1);
     float depth = texelFetch(u_depth, full, 0).x;
 
-    // Reverse depth: 0 is the far plane (nothing is drawn, the sky) which is
-    // at infinity, use the near plane only for the direction of the ray
     vec3 pixel_pos = getPosFromUVDepth(
-        vec3(vec2(full) + 0.5, depth > 0.0 ? depth : 1.0), u_camera.m_viewport,
+        vec3(vec2(full) + 0.5, depth), u_camera.m_viewport,
         u_camera.m_inverse_projection_matrix);
     vec3 ray_dir = normalize(pixel_pos);
-    float scene_distance = depth > 0.0 ? length(pixel_pos) : 1.0e30;
+    float scene_distance = length(pixel_pos);
 
     const float density = u_global_light.m_fog_density;
     const vec3 camera = u_camera.m_inverse_view_matrix[3].xyz;
@@ -380,12 +364,8 @@ void main()
     {
         vec3 light_pos = s_light[n].xyz;
         float radius = s_light[n].w;
-        // Closest point of the ray to the light, and the squared distance of
-        // the light to the ray
-        float along = dot(ray_dir, light_pos);
-        float h2 = dot(light_pos, light_pos) - along * along;
-        // The ray never gets inside the sphere of the light
-        if (along + radius <= 0.0 || h2 >= radius * radius)
+        FogLightSegment segment;
+        if (!intersectFogLight(light_pos, ray_dir, radius, scene_distance, STEPS, segment))
             continue;
 
         uint light_idx = s_index[n];
@@ -394,139 +374,47 @@ void main()
         vec3 light_color = u_global_light.m_lights[light_idx]
             .m_color_inverse_square_range.xyz;
 
-        // Where the attenuation by the fog along the ray starts, it is the
-        // same for both ways of sampling (start from the camera if the closest
-        // point is almost at it)
-        float closest = along - radius;
-        if (closest * ray_dir.z < 1.0)
-            closest = 0.0;
-
-        // Uniform steps (no shadow): from the farthest point back to the
-        // camera, the integrand is smooth
-        float farthest = 0.0;
-        float step_size = 0.0;
-        // Equiangular sampling (shadow): the samples are spread evenly in the
-        // angle seen from the light, so they follow the 1 / (1 + d^2) falloff,
-        // which is exactly the integrand along the ray. Their positions only
-        // depend on the light (not on the distance of the camera), which keeps
-        // the shape of the shadowed scattering stable when the camera moves.
-        // With h = sqrt(1 + squared distance of the light to the ray) and s
-        // the distance from the closest point, 1 + d^2 = h^2 + s^2 and
-        // s = h * tan(theta), so a step of the angle is
-        // dt = (1 + d^2) / h * dtheta and the falloff cancels out.
-        float h = 1.0;
-        float theta_begin = 0.0;
-        float theta_step = 0.0;
-        float offset = 0.0;
-        vec3 fog_factor;
-        if (handle_shadow)
-        {
-            // The part of the ray inside the sphere, clamped by the camera and
-            // the geometry
-            float half_chord = sqrt(radius * radius - h2);
-            float t_begin = max(along - half_chord, 0.0);
-            float t_end = min(along + half_chord, scene_distance);
-            // The light is behind the geometry
-            if (t_end <= t_begin)
-                continue;
-            h = sqrt(1.0 + max(h2, 0.0));
-            theta_begin = atan((t_begin - along) / h);
-            float theta_end = atan((t_end - along) / h);
-            theta_step = (theta_end - theta_begin) / float(STEPS);
-            // Different offset per light, otherwise the noise of overlapping
-            // lights is correlated
-            offset = fract(jitter + PHI * float(n));
-            fog_factor = light_color * density * 20.0 * theta_step / h;
-        }
-        else
-        {
-            farthest = min(along + radius, scene_distance);
-            step_size = (farthest - closest) / float(STEPS);
-            // The light is behind the geometry
-            if (step_size <= 0.0)
-                continue;
-            fog_factor = light_color * density * step_size * 20.0;
-        }
-
-        // Spotlight direction calculation (world space)
-        float sscale = u_global_light.m_lights[light_idx]
-            .m_direction_scale_offset.z;
-        float soffset = u_global_light.m_lights[light_idx]
-            .m_direction_scale_offset.w;
+        float offset = handle_shadow ? fract(jitter + PHI * float(light_idx)) : 0.5;
+        vec4 spot = u_global_light.m_lights[light_idx].m_direction_scale_offset;
         vec3 sdir = vec3(0.0);
-        if (sscale != 0.0)
+        if (spot.z != 0.0)
         {
-            sdir = vec3(u_global_light.m_lights[light_idx]
-                .m_direction_scale_offset.xy, 0.0);
-            sdir.z = sqrt(1.0 - dot(sdir, sdir)) * sign(sscale);
+            sdir = mat3(u_camera.m_view_matrix) * vec3(spot.xy,
+                sqrt(max(1.0 - dot(spot.xy, spot.xy), 0.0)) * sign(spot.z));
         }
 
-        if (handle_shadow)
+        float sum = 0.0;
+        SHADOW_BATCH_LOOP
+        for (int batch = 0; batch < STEPS; batch += SHADOW_BATCH)
         {
-            // In world space, the shadow samples need the world position
-            // of a step (the distances are the same in view space)
-            vec3 light_w = u_global_light.m_lights[light_idx]
-                .m_position_radius.xyz;
-            SHADOW_BATCH_LOOP
-            for (int b = 0; b < STEPS; b += SHADOW_BATCH)
+            vec4 coords[SHADOW_BATCH];
+            bool valid[SHADOW_BATCH];
+            float weights[SHADOW_BATCH];
+            for (int sample_id = 0; sample_id < SHADOW_BATCH; ++sample_id)
             {
-                vec4 coords[SHADOW_BATCH];
-                bool valid[SHADOW_BATCH];
-                vec3 atts[SHADOW_BATCH];
-                for (int k = 0; k < SHADOW_BATCH; k++)
+                float travel, light_distance;
+                weights[sample_id] = sampleFogLight(segment, float(batch + sample_id) + offset,
+                    ray_dir, light_pos, radius, sdir, spot.zw, density, travel, light_distance);
+                if (handle_shadow)
                 {
-                    float theta = theta_begin +
-                        (float(b + k) + offset) * theta_step;
-                    float t = along + h * tan(theta);
-                    float l = t - closest;
-                    vec3 world_pos = camera + world_ray_dir * t;
-                    vec3 light_to_pos = light_w - world_pos;
-                    float d = length(light_to_pos);
-                    // The falloff is already part of the angle step
-                    vec3 base_att = fog_factor *
-                        (max((radius - d) / radius, 0.0) *
-                        exp(-density * (d + l)));
-                    if (sscale != 0.0)
-                    {
-                        float sattenuation = clamp(dot(-sdir,
-                            light_to_pos / d) * abs(sscale) + soffset,
-                            0.0, 1.0);
-                        base_att *= sattenuation * sattenuation;
-                    }
-                    atts[k] = base_att;
-                    coords[k] = getOmniShadowCoord(int(light_idx), world_pos,
-                        light_to_pos, d, sscale != 0.0, valid[k]);
+                    vec3 world = camera + world_ray_dir * travel;
+                    coords[sample_id] = getOmniShadowCoord(int(light_idx), world,
+                        u_global_light.m_lights[light_idx].m_position_radius.xyz - world,
+                        light_distance, spot.z != 0.0, valid[sample_id]);
                 }
-                float shadows[SHADOW_BATCH];
-                for (int k = 0; k < SHADOW_BATCH; k++)
-                    shadows[k] = texture(u_shadow_map, coords[k]);
-                for (int k = 0; k < SHADOW_BATCH; k++)
-                    scatter += atts[k] * (valid[k] ? shadows[k] : 1.0);
             }
-            continue;
-        }
-
-        sdir = (u_camera.m_view_matrix * vec4(sdir, 0.0)).xyz;
-        for (int j = 0; j < STEPS; j++)
-        {
-            float t = farthest - float(j) * step_size;
-            float l = float(STEPS - j) * step_size;
-            vec3 xpos = ray_dir * t;
-            vec3 light_to_pos = light_pos - xpos;
-            float d = length(light_to_pos);
-            vec3 base_att = fog_factor / (1.0 + d * d);
-            base_att = base_att *
-                max((radius - d) / radius, 0.0) * exp(-density * (d + l));
-
-            // Apply spotlight attenuation
-            if (sscale != 0.0)
+            if (handle_shadow)
             {
-                float sattenuation = clamp(dot(-sdir, normalize(light_to_pos)) *
-                    abs(sscale) + soffset, 0.0, 1.0);
-                base_att *= sattenuation * sattenuation;
+                float shadows[SHADOW_BATCH];
+                for (int sample_id = 0; sample_id < SHADOW_BATCH; ++sample_id)
+                    shadows[sample_id] = texture(u_shadow_map, coords[sample_id]);
+                for (int sample_id = 0; sample_id < SHADOW_BATCH; ++sample_id)
+                    weights[sample_id] *= valid[sample_id] ? shadows[sample_id] : 1.0;
             }
-            scatter += base_att;
+            for (int sample_id = 0; sample_id < SHADOW_BATCH; ++sample_id)
+                sum += weights[sample_id];
         }
+        scatter += light_color * (20.0 * density * segment.angle_step / segment.height * sum);
     }
-    imageStore(u_scatter, dst, vec4(scatter, 0.0));
+    imageStore(u_scatter, dst, vec4(u_global_light.m_fog_color.rgb * scatter, 0.0));
 }

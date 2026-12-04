@@ -629,7 +629,6 @@ void LightingPasses::renderLightsScatter(GLuint depth_stencil_texture,
     glBlendFunc(GL_ONE, GL_ONE);
 
     glEnable(GL_DEPTH_TEST);
-    core::vector3df col2(1., 1., 1.);
 
     PointLightScatterShader::getInstance()->use();
     glBindVertexArray(PointLightScatterShader::getInstance()->vao);
@@ -637,7 +636,7 @@ void LightingPasses::renderLightsScatter(GLuint depth_stencil_texture,
     PointLightScatterShader::getInstance()
         ->setTextureUnits(depth_stencil_texture);
     PointLightScatterShader::getInstance()
-        ->setUniforms(1.f / (40.f * start), col2);
+        ->setUniforms(1.f / (40.f * start), col);
 
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4,
                           std::min(m_point_light_count,

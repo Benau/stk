@@ -11,6 +11,7 @@ flat in vec4 direction_scale_offset;
 out vec4 Fog;
 
 #stk_include "utils/getPosFromUVDepth.frag"
+#stk_include "utils/fog_scatter.glsl"
 
 void main()
 {
@@ -23,47 +24,31 @@ void main()
     vec2 texc = 2. * gl_FragCoord.xy / u_screen;
     float z = texture(dtex, texc).x;
     vec4 pixelpos = getPosFromUVDepth(vec3(texc, z), u_inverse_projection_matrix);
-    vec3 eyedir = -normalize(pixelpos.xyz);
-
-    vec3 farthestpoint = - eyedir * (min(dot(-eyedir, light_pos) + radius, length(pixelpos.xyz)));
-    vec3 closestpoint = - eyedir * (dot(-eyedir, light_pos) - radius);
-    if (closestpoint.z < 1.) closestpoint = vec3(0.);
-
-    float stepsize = length(farthestpoint - closestpoint) / 16.;
-    vec3 fog = vec3(0.);
-    vec3 xpos = farthestpoint;
-    vec3 fog_factor = light_col * density * stepsize * energy * 20.;
-    vec3 xpos_step = eyedir * stepsize;
+    vec3 ray_dir = normalize(pixelpos.xyz);
+    FogLightSegment segment;
+    const int steps = 16;
+    if (!intersectFogLight(light_pos, ray_dir, radius, length(pixelpos.xyz), steps, segment))
+    {
+        Fog = vec4(0.0);
+        return;
+    }
 
     // Spotlight direction calculation
     float sscale = direction_scale_offset.z;
-    vec3 sdir;
+    vec3 sdir = vec3(0.0);
     if (sscale != 0.)
     {
         sdir = vec3(direction_scale_offset.xy, 0.);
-        sdir.z = sqrt(1. - dot(sdir, sdir)) * sign(sscale);
+        sdir.z = sqrt(max(1. - dot(sdir, sdir), 0.)) * sign(sscale);
         sdir = (u_view_matrix * vec4(sdir, 0.0)).xyz;
     }
 
-    for (int i = 0; i < 16; i++)
+    float sum = 0.0;
+    for (int step = 0; step < steps; ++step)
     {
-        vec3 light_to_pos = light_pos - xpos;
-        float d = length(light_to_pos);
-        float l = (16. - float(i)) * stepsize;
-        vec3 base_att = fog_factor / (1. + d * d) * max((radius - d) / radius, 0.) * exp(- density * d) * exp(- density * l);
-
-        // Apply spotlight attenuation
-        if (sscale != 0.)
-        {
-            float offset = direction_scale_offset.w;
-            float sattenuation = clamp(dot(-sdir, normalize(light_to_pos)) *
-                                 abs(sscale) + offset, 0.0, 1.0);
-            base_att *= sattenuation * sattenuation;
-        }
-
-        fog += base_att;
-        xpos += xpos_step;
+        float travel, light_distance;
+        sum += sampleFogLight(segment, float(step) + 0.5, ray_dir, light_pos,
+            radius, sdir, direction_scale_offset.zw, density, travel, light_distance);
     }
-
-    Fog = vec4(fogcol * fog, 0.);
+    Fog = vec4(fogcol * light_col * (20.0 * energy * density * segment.angle_step / segment.height * sum), 0.0);
 }
