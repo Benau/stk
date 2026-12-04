@@ -2,6 +2,27 @@
 layout(local_size_x = 16) in;
 #include "utils/surfel_gi_transport.glsl"
 
+shared uint nearest_wall;
+
+uint traceProbeWall(vec3 origin, vec3 direction, float spacing)
+{
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, u_tlas, gl_RayFlagsCullNoOpaqueEXT, RT_MASK_STATIC,
+        origin, 0.0001, direction, 2.0 * spacing);
+    while (rayQueryProceedEXT(query)) {}
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+        return ~0u;
+    RTGeometry geometry = u_rt_geometries[rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) +
+        rayQueryGetIntersectionGeometryIndexEXT(query, true)];
+    uvec3 vertices = surfelTriangle(geometry, rayQueryGetIntersectionPrimitiveIndexEXT(query, true));
+    vec3 first = getRTVertexPosition(geometry, vertices.x);
+    vec3 normal = normalize(cross(getRTVertexPosition(geometry, vertices.y) - first,
+        getRTVertexPosition(geometry, vertices.z) - first) * mat3(rayQueryGetIntersectionWorldToObjectEXT(query, true)));
+    normal *= sign(dot(normal, direction));
+    float distance_cells = rayQueryGetIntersectionTEXT(query, true) * dot(normal, direction) / spacing;
+    return (uint(ceil(clamp(distance_cells, 0.0, 2.0) * 127.0)) << 24u) | packSnorm4x8(vec4(normal, 0.0));
+}
+
 void main()
 {
     uint camera = gl_WorkGroupID.y;
@@ -11,10 +32,26 @@ void main()
         return;
     ivec3 cell = slotCell(slot);
     float spacing = clipSpacing(camera, slot / SURFEL_GI_LAYER / volume_info.x);
-    vec3 offset = SURFEL_GI_PROBE(slot).frame != 0u && SURFEL_GI_PROBE(slot).cell == cell ? SURFEL_GI_PROBE(slot).offset : vec3(0.0);
+    bool retained = SURFEL_GI_PROBE(slot).frame != 0u && SURFEL_GI_PROBE(slot).cell == cell;
+    vec3 offset = retained ? SURFEL_GI_PROBE(slot).offset : vec3(0.0);
     uint lane = gl_LocalInvocationIndex;
     uint target = (camera * SURFEL_GI_BATCH + rank) * SURFEL_GI_RAYS + lane;
     vec3 origin = surfelGIProbePosition(cell, offset, spacing);
+    if (!retained || unpackHalf2x16(SURFEL_GI_PROBE(slot).depth_bounds).x < 0.0)
+    {
+        if (lane == 0u)
+            nearest_wall = ~0u;
+        barrier();
+        if (lane < 6u)
+        {
+            vec3 axis = vec3(0.0);
+            axis[lane / 2u] = (lane & 1u) == 0u ? 1.0 : -1.0;
+            atomicMin(nearest_wall, traceProbeWall(origin, axis, spacing));
+        }
+        barrier();
+        if (lane == 0u)
+            probe_work[camera].wall_planes[rank] = nearest_wall;
+    }
     float limit = max(1000.0, 4.0 * spacing);
     float direct_luminance;
     vec3 direction = probeRay(slot, lane);

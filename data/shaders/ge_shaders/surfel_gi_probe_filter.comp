@@ -29,7 +29,10 @@ void main()
         ivec3 cell = slotCell(slot);
         bool fresh = SURFEL_GI_PROBE(slot).frame == 0u || SURFEL_GI_PROBE(slot).cell != cell;
         vec3 offset = fresh ? vec3(0.0) : SURFEL_GI_PROBE(slot).offset;
-        vec4 stats = fresh || unpackHalf2x16(SURFEL_GI_PROBE(slot).depth_bounds).x < 0.0 ? vec4(0.0) : SURFEL_GI_PROBE(slot).statistics;
+        bool reset = fresh || unpackHalf2x16(SURFEL_GI_PROBE(slot).depth_bounds).x < 0.0;
+        if (reset)
+            SURFEL_GI_ROW(slot).wall_plane[slot % 16u] = probe_work[camera].wall_planes[rank];
+        vec4 stats = reset ? vec4(0.0) : SURFEL_GI_PROBE(slot).statistics;
         vec3 radiance = vec3(0.0);
         float nearest = 4.0;
         vec4 sky = vec4(0.0);

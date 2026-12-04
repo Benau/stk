@@ -4,6 +4,7 @@ struct ProbeWork
 {
     uint counts[SURFEL_GI_BANDS];
     uint slots[SURFEL_GI_BANDS * SURFEL_GI_BATCH];
+    uint wall_planes[SURFEL_GI_BATCH];
 };
 
 layout(std430, set = SURFEL_SET, binding = 11) buffer ProbeQueue

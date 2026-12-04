@@ -203,7 +203,7 @@ void GEVulkanSurfelGI::createBuffers()
         sizeof(uint32_t) * (4 + 2 * TRACE_LIST_COUNT +
             TRACE_LIST_COUNT * MAX_SURFELS),
         80 + VkDeviceSize(PROBE_LAYER_BYTES) * m_probe_layers,
-        sizeof(uint32_t) * MAX_CAMERAS * (PROBE_BATCH * PROBE_RAYS * 4 + PROBE_BANDS * (1 + PROBE_BATCH)),
+        sizeof(uint32_t) * MAX_CAMERAS * (PROBE_BATCH * (PROBE_RAYS * 4 + 1) + PROBE_BANDS * (1 + PROBE_BATCH)),
         96 * MAX_SURFELS
     }};
     for (unsigned i = 0; i < BI_COUNT; i++)

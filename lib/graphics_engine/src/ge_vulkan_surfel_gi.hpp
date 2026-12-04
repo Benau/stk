@@ -133,11 +133,12 @@ private:
         float m_offset[3];
         float m_proximity;
         uint32_t m_mean_radiance;
+        uint32_t m_wall_plane;
         uint32_t m_light[6 * 6];
         uint32_t m_depth[14 * 14];
         float m_sky_visibility[4];
     };
-    static_assert(sizeof(Probe) == 996, "Probe must match the shader stride");
+    static_assert(sizeof(Probe) == 1000, "Probe must match the shader stride");
 
     enum : uint32_t
     {

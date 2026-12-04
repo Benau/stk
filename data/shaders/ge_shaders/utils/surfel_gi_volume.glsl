@@ -25,6 +25,7 @@ struct ProbeRow
 {
     IrradianceProbe states[SURFEL_GI_CLIP_SIZE.x];
     uint mean_radiance[SURFEL_GI_CLIP_SIZE.x];
+    uint wall_plane[SURFEL_GI_CLIP_SIZE.x];
     uint light[SURFEL_GI_LIGHT_WIDTH * SURFEL_GI_LIGHT_WIDTH][SURFEL_GI_CLIP_SIZE.x];
     uint depth[SURFEL_GI_CLIP_SIZE.x][SURFEL_GI_DEPTH_WIDTH * SURFEL_GI_DEPTH_WIDTH];
 };
@@ -208,7 +209,8 @@ vec4 lookupVolume(vec3 position, vec3 direction, bool surface, vec3 light_direct
     for (uint level = 0u; level < scheduled_levels; ++level)
     {
         float spacing = clipSpacing(camera, level);
-        vec3 grid = surfelGICenterGrid(position, spacing) + (surface ? 0.06 : 0.0) * direction;
+        vec3 receiver = surfelGICenterGrid(position, spacing);
+        vec3 grid = receiver + (surface ? 0.06 : 0.0) * direction;
         ivec3 origin = clipOrigin(camera, level);
         vec3 local = grid - vec3(origin);
         vec3 border = min(local, vec3(SURFEL_GI_CLIP_SIZE - 1) - local);
@@ -237,7 +239,15 @@ vec4 lookupVolume(vec3 position, vec3 direction, bool surface, vec3 light_direct
             vec2 bounds = unpackHalf2x16(SURFEL_GI_PROBE(slot).depth_bounds);
             if (SURFEL_GI_PROBE(slot).frame == 0u || SURFEL_GI_PROBE(slot).cell != cell || bounds.x < 0.0)
                 continue;
-            vec3 delta = grid - (vec3(cell) + SURFEL_GI_PROBE(slot).offset);
+            vec3 center = vec3(cell) + SURFEL_GI_PROBE(slot).offset;
+            vec3 delta = grid - center;
+            uint plane = SURFEL_GI_ROW(slot).wall_plane[slot % 16u];
+            float beyond_wall = dot(unpackSnorm4x8(plane).xyz, receiver - center) - float(plane >> 24u) / 127.0;
+            float side = 1.0 - smoothstep(0.0, 0.025, beyond_wall);
+            if (surface)
+                side *= smoothstep(-0.06, 0.0, -dot(delta, direction));
+            if (side == 0.0)
+                continue;
             float distance_cells = length(delta);
             vec3 axis = distance_cells > 1e-5 ? delta / distance_cells : direction;
             float visibility = 1.0;
@@ -250,8 +260,8 @@ vec4 lookupVolume(vec3 position, vec3 direction, bool surface, vec3 light_direct
             }
             vec3 tri = mix(1.0 - fraction, fraction, vec3(corner));
             float spatial_weight = tetrahedral ? tetra_weights[tap] : tri.x * tri.y * tri.z;
-            float support = spatial_weight * visibility * visibility * visibility;
-            float weight = support * (surface ? 0.08 + pow(max(0.5 - 0.5 * dot(axis, direction), 0.0), 2.0) : 1.0);
+            float support = spatial_weight * visibility * visibility * visibility * side;
+            float weight = support * (surface ? pow(max(0.5 - 0.5 * dot(axis, direction), 0.0), 2.0) : 1.0);
 #ifdef SURFEL_GI_FOG_LOOKUP
             light += weight * unpackSurfelGIRGB(SURFEL_GI_ROW(slot).mean_radiance[slot % 16u]);
 #else
@@ -264,7 +274,7 @@ vec4 lookupVolume(vec3 position, vec3 direction, bool surface, vec3 light_direct
         }
         if (weights <= 1e-6)
             continue;
-        float blend = (1.0 - total) * smoothstep(0.0, 0.35, coverage) *
+        float blend = (1.0 - total) * smoothstep(0.0, surface ? 0.175 : 0.35, coverage) *
             (level + 1u == levels ? 1.0 : smoothstep(0.0, 1.5, edge));
         sum += blend * light / weights;
         sky_visibility -= blend * blocked / weights;
