@@ -450,6 +450,8 @@ namespace GE
         GEVulkanSkyBoxRenderer* getSkyBoxRenderer() const
                                                    { return m_skybox_renderer; }
         // NULL if ray query is not supported
+        const std::string& getRTCacheDirectory() const { return m_rt_cache_directory; }
+        void setRTCacheDirectory(const std::string& path) { m_rt_cache_directory = path; }
         GEVulkanRTScene* getRTScene() const               { return m_rt_scene; }
         GEVulkanTextureDescriptor* getMeshTextureDescriptor() const
                                            { return m_mesh_texture_descriptor; }
@@ -649,6 +651,7 @@ namespace GE
         GEVulkanSkyBoxRenderer* m_skybox_renderer;
         GEVulkanTextureDescriptor* m_mesh_texture_descriptor;
 
+        std::string m_rt_cache_directory;
         GEVulkanRTScene* m_rt_scene;
         // Anti-aliasing (and the other stages after the rendering of the
         // FBOs), NULL if there is none, see GEVulkanFinalChain

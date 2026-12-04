@@ -727,6 +727,7 @@ begin:
     GE::GEVulkanDriver* vk = GE::getVKDriver();
     if (vk)
     {
+        vk->setRTCacheDirectory(file_manager->getCachedTexturesDir());
         GE::GEVulkanTextureDescriptor* td = vk->getMeshTextureDescriptor();
         switch (UserConfigParams::m_anisotropic)
         {
