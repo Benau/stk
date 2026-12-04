@@ -46,16 +46,18 @@ float surfelGISunMap(vec3 position, vec3 direction, out vec3 segment)
     return 0.0;
 }
 
-vec3 surfelGILocalLight(int index, vec3 position, vec3 normal)
+vec3 surfelGIPointIrradiance(int index, vec3 delta, out vec3 direction, out float distance_to_light)
 {
     vec4 source = u_global_light.m_lights[index].m_position_radius;
     vec4 color = u_global_light.m_lights[index].m_color_inverse_square_range;
-    vec3 delta = source.xyz - position;
     float squared = dot(delta, delta);
     float radius = max(source.w, 1e-4);
+    direction = vec3(0.0);
+    distance_to_light = 0.0;
     if (squared * color.w >= 1.0 || squared >= radius * radius)
         return vec3(0.0);
-    vec3 direction = delta * inversesqrt(max(squared, 1e-8));
+    distance_to_light = sqrt(squared);
+    direction = delta / max(distance_to_light, 1e-6);
     vec4 spot = u_global_light.m_lights[index].m_direction_scale_offset;
     float cone = 1.0;
     if (spot.z != 0.0)
@@ -63,8 +65,16 @@ vec3 surfelGILocalLight(int index, vec3 position, vec3 normal)
         vec3 axis = vec3(spot.xy, sign(spot.z) * sqrt(max(1.0 - dot(spot.xy, spot.xy), 0.0)));
         cone = clamp(spot.w - abs(spot.z) * dot(axis, direction), 0.0, 1.0);
     }
-    return color.rgb * (20.0 * max(dot(normal, direction), 0.0) * cone * cone *
-        (1.0 - sqrt(squared) / radius) / (1.0 + squared));
+    return color.rgb * (20.0 * cone * cone * (1.0 - distance_to_light / radius) / (1.0 + squared));
+}
+
+vec3 surfelGILocalLight(int index, vec3 position, vec3 normal)
+{
+    vec3 direction;
+    float distance_to_light;
+    vec3 light = surfelGIPointIrradiance(index, u_global_light.m_lights[index].m_position_radius.xyz - position,
+        direction, distance_to_light);
+    return light * max(dot(normal, direction), 0.0);
 }
 
 float surfelGILightMap(int index, vec3 position, vec3 origin, vec3 sun, out vec3 segment)
