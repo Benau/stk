@@ -15,6 +15,24 @@ layout(push_constant) uniform PushConstants
     ivec4 m_misc;
 } pc;
 
+layout(set = 0, binding = 6) uniform sampler2D u_surfel_contact;
+
+vec2 ssaoContact(ivec2 pixel)
+{
+    if (pc.m_misc.w != 0)
+    {
+        vec2 contact = texelFetch(u_surfel_contact, pixel, 0).rg;
+        if (contact.x > 0.0)
+            return contact;
+    }
+    return vec2(2.0 * pc.m_params.x, 1.0);
+}
+
+float ssaoContactRadius(ivec2 pixel)
+{
+    return ssaoContact(pixel).x;
+}
+
 #ifdef SHADER_STORAGE_IMAGE_EXTENDED_FORMATS
 #define SSAO_AO_FORMAT r8
 #else
