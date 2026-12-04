@@ -28,7 +28,6 @@ vec3 trackFogColor(float distance_to_eye)
             int slice = min(int(3.0 * log2(1.0 + distance_to_eye / SURFEL_CELL_SIZE)), SURFEL_GI_FOG_SLICES - 1);
             float begin = fogSliceDistance(slice);
             float end = fogSliceDistance(slice + 1);
-            float opacity = fogOpacity(density * distance_to_eye);
             float covered = fogOpacity(density * min(end, distance_to_eye));
             float fraction = fogOpacity(density * (min(end, distance_to_eye) - begin)) /
                 fogOpacity(density * (end - begin)) * fogOpacity(density * end) / covered;
@@ -44,7 +43,7 @@ vec3 trackFogColor(float distance_to_eye)
                 vec2 weights = mix(1.0 - fract(grid), fract(grid), vec2(corner));
                 light += weights.x * weights.y * mix(before, after, clamp(fraction, 0.0, 1.0));
             }
-            return albedo * light * (covered / max(opacity, 1e-30));
+            return albedo * light;
         }
         return vec3(0.0);
     }
