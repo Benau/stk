@@ -58,6 +58,20 @@ layout (constant_id = 18) const bool u_stochastic_reflection = false;
 // SSRIsReflective
 const float SOLID_REFLECTION_MIN_GLOSS = 0.5;
 #include "golden_ratio.glsl"
+const float SPECULAR_GI_TRACE_ONLY_ROUGHNESS = PHI * PHI;
+const float SPECULAR_GI_MAX_TRACE_ROUGHNESS =
+    u_surfel_gi || u_solid_reflection != SOLID_REFLECTION_DISABLED ?
+    PHI : 1.0 - SOLID_REFLECTION_MIN_GLOSS;
+
+bool tracesSpecularGI(float gloss)
+{
+    return gloss >= 1.0 - SPECULAR_GI_MAX_TRACE_ROUGHNESS;
+}
+
+float surfelSpecularProbability(float perceptual_roughness)
+{
+    return smoothstep(SPECULAR_GI_TRACE_ONLY_ROUGHNESS, PHI, perceptual_roughness);
+}
 
 vec3 convertColor(vec3 input_color)
 {
