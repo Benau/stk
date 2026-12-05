@@ -101,6 +101,10 @@ private:
     /** Wind. */
     Wind                 *m_wind;
 
+    /** See redirectDefaultFramebuffer(). */
+    bool                  m_default_framebuffer_redirected = false;
+    u32                   m_default_framebuffer_redirect = 0;
+
     core::dimension2du m_actual_screen_size;
 
     /** The main MRT setup. */
@@ -540,6 +544,15 @@ public:
     void fullRestart()             { m_resolution_changing = RES_CHANGE_SAME_FULL; }
     // ------------------------------------------------------------------------
     u32 getDefaultFramebuffer() const;
+    /** Everything which draws to the framebuffer of the window draws to this
+     *  one instead, until it's cleared (VR glasses, see VROutput). */
+    void redirectDefaultFramebuffer(u32 fb)
+    {
+        m_default_framebuffer_redirected = true;
+        m_default_framebuffer_redirect = fb;
+    }
+    void clearDefaultFramebufferRedirect()
+                                 { m_default_framebuffer_redirected = false; }
     // ------------------------------------------------------------------------
     void handleWindowResize();
     // ------------------------------------------------------------------------

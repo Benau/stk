@@ -54,6 +54,40 @@ namespace GE
         GVS_SHADOW_MAP,
         GVS_COUNT,
     };
+    /** How the driver shows more than one view of the same camera (anaglyph
+     *  3D and side by side for VR glasses). The views of the eyes are rendered
+     *  to different places of the main render target like the views of
+     *  a splitscreen, so the render target is as big as all of them
+     *  (getStereoTargetSize()), and the driver composes them in the
+     *  swapchain image. */
+    enum GEStereoMode : unsigned
+    {
+        GSM_OFF = 0,
+        // Every eye is the whole window, the colors of the eyes are mixed
+        GSM_ANAGLYPH,
+        // Every eye is a rectangle of the window, the gui is drawn into both
+        GSM_SIDE_BY_SIDE
+    };
+
+    struct GEStereoConfig
+    {
+        GEStereoMode m_mode = GSM_OFF;
+        // Anaglyph only: green-magenta instead of red-cyan
+        bool m_green_magenta = false;
+        // Side by side only: where the image of every eye is in the window,
+        // the origin is the upper left corner, the same rectangles are the
+        // place of the views of the eyes in the render target. Anaglyph
+        // doesn't use it (the eyes are the whole window)
+        core::rect<s32> m_eye_rects[2];
+        bool operator==(const GEStereoConfig& o) const
+        {
+            return m_mode == o.m_mode && m_green_magenta == o.m_green_magenta &&
+                (m_mode != GSM_SIDE_BY_SIDE || (m_eye_rects[0] ==
+                o.m_eye_rects[0] && m_eye_rects[1] == o.m_eye_rects[1]));
+        }
+        bool operator!=(const GEStereoConfig& o) const { return !(*this == o); }
+    };
+
     class GEVulkanDriver : public video::CNullDriver
     {
     public:
@@ -367,6 +401,46 @@ namespace GE
         const VkPhysicalDeviceProperties& getPhysicalDeviceProperties() const
                                                         { return m_properties; }
         VkExtent2D getSwapChainExtent() const    { return m_swap_chain_extent; }
+        // --------------------------------------------------------------------
+        /** Changes the stereo output, call it between two frames (not between
+         *  beginScene and endScene). The swapchain related objects are made
+         *  again if the render target has to be another one. The driver may
+         *  not use the mode (the target would be too big), see
+         *  getStereoConfig() for what is used. */
+        void setStereo(const GEStereoConfig& config);
+        // --------------------------------------------------------------------
+        /** The stereo output which is really used. */
+        const GEStereoConfig& getStereoConfig() const
+                                                       { return m_stereo_active; }
+        // --------------------------------------------------------------------
+        bool isStereoEnabled() const { return m_stereo_active.m_mode != GSM_OFF; }
+        // --------------------------------------------------------------------
+        /** The size of the window (the swapchain image, not rotated). */
+        const core::dimension2du& getLogicalWindowSize() const
+                                                          { return WindowSize; }
+        // --------------------------------------------------------------------
+        /** The size of the render target without the render scale, the views
+         *  of the eyes are in it. */
+        core::dimension2du getStereoTargetSize() const;
+        // --------------------------------------------------------------------
+        /** The rectangle (in the render target without the render scale) of
+         *  the view of an eye for a view of the game (a camera) in the screen
+         *  of the game, it's the same as the one of the game with the stereo
+         *  output turned off if it's not enabled.
+         *  \param eye 0 for the left eye, 1 for the right eye. */
+        core::rect<s32> getStereoViewport(const core::rect<s32>& game_viewport,
+                                          int eye) const;
+        // --------------------------------------------------------------------
+        /** Sets the view of the active camera directly, without clipping it to
+         *  the screen of the game (the view of an eye can be out of it). The
+         *  rectangle is the one of getStereoViewport(). */
+        void setActiveCameraViewport(const core::rect<s32>& viewport);
+        // --------------------------------------------------------------------
+        virtual void setScreenSizeOverride(const core::dimension2du& size);
+        // --------------------------------------------------------------------
+        /** The rectangle of the window where an eye is drawn (also with the
+         *  squeezed mode: the gui is scaled to it), only for side by side. */
+        bool getStereoGuiRect(int eye, core::rect<s32>* rect) const;
         size_t getSwapChainImagesCount() const
                                       { return m_vk->swap_chain_images.size(); }
         VkRenderPass getRenderPass() const         { return m_vk->render_pass; }
@@ -617,6 +691,15 @@ namespace GE
         uint32_t m_image_index;
         unsigned int m_current_semaphore;
         video::SColor m_clear_color, m_rtt_clear_color;
+        // What the user wants and what is used (the render target of the eyes
+        // may be too big)
+        GEStereoConfig m_stereo_wanted;
+        GEStereoConfig m_stereo_active;
+        // The 2d images of the composition of the eyes are queued by beginScene
+        void queueStereoComposition();
+        // The place of the view of the whole screen of an eye in the target
+        core::rect<s32> getStereoEyeRect(int eye) const;
+        void applyStereoLimits();
         core::rect<s32> m_clip;
         core::matrix4 m_pre_rotation_matrix;
 

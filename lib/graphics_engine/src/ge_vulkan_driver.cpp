@@ -1536,8 +1536,14 @@ found_mode:
     create_info.oldSwapchain = VK_NULL_HANDLE;
 
     m_swap_chain_extent = actual_extent;
-    ScreenSize.Width = m_swap_chain_extent.width;
-    ScreenSize.Height = m_swap_chain_extent.height;
+    // The window (not rotated), the game sees another screen if it's
+    // overridden (the eye of VR glasses)
+    WindowSize.Width = m_swap_chain_extent.width;
+    WindowSize.Height = m_swap_chain_extent.height;
+    applyStereoLimits();
+    ScreenSize = (ScreenSizeOverride.Width > 0 && ScreenSizeOverride.Height > 0 &&
+        m_stereo_active.m_mode == GSM_SIDE_BY_SIDE) ?
+        ScreenSizeOverride : WindowSize;
     m_clip = getFullscreenClip();
     setViewPort(core::recti(0, 0, ScreenSize.Width, ScreenSize.Height));
     initPreRotationMatrix();
@@ -1600,12 +1606,15 @@ found_mode:
     for (const GEFinalPassInfo& info : getEnabledFinalPasses())
         m_final_pass_handles.push_back(info.m_handle);
     const bool final_chain = isFinalChainEnabled();
-    if (scale != 1.0f || needs_deferred || final_chain)
+    // The views of the eyes are composed from the render target (not the
+    // swapchain image), which is as big as all of them
+    const bool stereo = m_stereo_active.m_mode != GSM_OFF;
+    if (scale != 1.0f || needs_deferred || final_chain || stereo)
     {
-        core::dimension2du screen_size = ScreenSize;
+        core::dimension2du screen_size = getStereoTargetSize();
         screen_size.Width *= scale;
         screen_size.Height *= scale;
-        bool swapchain_output = scale == 1.0f && !final_chain;
+        bool swapchain_output = scale == 1.0f && !final_chain && !stereo;
         core::dimension2du orig_ss = core::dimension2du(
             m_swap_chain_extent.width, m_swap_chain_extent.height);
         m_rtt_texture = deferred_split ?
@@ -2038,13 +2047,193 @@ bool GEVulkanDriver::beginScene(bool backBuffer, bool zBuffer, SColor color,
 
     if (m_rtt_texture && !m_rtt_texture->useSwapChainOutput())
     {
-        draw2DImage(m_rtt_texture,core::recti(0, 0,
-            ScreenSize.Width, ScreenSize.Height),
-            core::recti(0, 0,
-            m_rtt_texture->getSize().Width, m_rtt_texture->getSize().Height));
+        if (m_stereo_active.m_mode != GSM_OFF)
+            queueStereoComposition();
+        else
+        {
+            draw2DImage(m_rtt_texture,core::recti(0, 0,
+                ScreenSize.Width, ScreenSize.Height),
+                core::recti(0, 0,
+                m_rtt_texture->getSize().Width,
+                m_rtt_texture->getSize().Height));
+        }
     }
     return true;
 }   // beginScene
+
+// ----------------------------------------------------------------------------
+/** The target is rejected if the views of the eyes don't fit in it. */
+void GEVulkanDriver::applyStereoLimits()
+{
+    m_stereo_active = m_stereo_wanted;
+    if (m_stereo_active.m_mode == GSM_OFF)
+        return;
+    const core::dimension2du target = getStereoTargetSize();
+    const unsigned max_size =
+        m_properties.limits.maxImageDimension2D;
+    const float scale = getGEConfig()->m_render_scale;
+    if (target.Width * scale > max_size || target.Height * scale > max_size)
+    {
+        logMessage(GLL_WARNING, "Stereo 3D needs a render target of %ux%u"
+            ", the maximum is %u, so it's disabled",
+            (unsigned)(target.Width * scale), (unsigned)(target.Height * scale),
+            max_size);
+        m_stereo_active = GEStereoConfig();
+    }
+}   // applyStereoLimits
+
+// ----------------------------------------------------------------------------
+void GEVulkanDriver::setStereo(const GEStereoConfig& config)
+{
+    if (config == m_stereo_wanted)
+        return;
+    const bool mode_changed = config.m_mode != m_stereo_wanted.m_mode;
+    m_stereo_wanted = config;
+    if (mode_changed)
+    {
+        // Another size of the render target
+        updateDriver(true/*scale_changed*/);
+    }
+    else if (m_stereo_active.m_mode == m_stereo_wanted.m_mode)
+    {
+        // The same render target
+        m_stereo_active = m_stereo_wanted;
+    }
+}   // setStereo
+
+// ----------------------------------------------------------------------------
+core::dimension2du GEVulkanDriver::getStereoTargetSize() const
+{
+    core::dimension2du size = WindowSize;
+    if (m_stereo_active.m_mode == GSM_ANAGLYPH)
+        size.Width *= 2;
+    return size;
+}   // getStereoTargetSize
+
+// ----------------------------------------------------------------------------
+bool GEVulkanDriver::getStereoGuiRect(int eye, core::rect<s32>* rect) const
+{
+    if (m_stereo_active.m_mode != GSM_SIDE_BY_SIDE || eye < 0 || eye > 1)
+        return false;
+    *rect = m_stereo_active.m_eye_rects[eye];
+    return rect->getWidth() > 0 && rect->getHeight() > 0;
+}   // getStereoGuiRect
+
+// ----------------------------------------------------------------------------
+core::rect<s32> GEVulkanDriver::getStereoEyeRect(int eye) const
+{
+    if (m_stereo_active.m_mode == GSM_ANAGLYPH)
+    {
+        return core::rect<s32>(eye == 0 ? 0 : (s32)WindowSize.Width, 0,
+            eye == 0 ? (s32)WindowSize.Width : (s32)WindowSize.Width * 2,
+            (s32)WindowSize.Height);
+    }
+    if (m_stereo_active.m_mode == GSM_SIDE_BY_SIDE)
+        return m_stereo_active.m_eye_rects[eye == 0 ? 0 : 1];
+    return core::rect<s32>(0, 0, WindowSize.Width, WindowSize.Height);
+}   // getStereoEyeRect
+
+// ----------------------------------------------------------------------------
+core::rect<s32> GEVulkanDriver::getStereoViewport(
+                    const core::rect<s32>& game_viewport, int eye) const
+{
+    if (m_stereo_active.m_mode == GSM_OFF || ScreenSize.Width == 0 ||
+        ScreenSize.Height == 0)
+        return game_viewport;
+    const core::rect<s32> eye_rect = getStereoEyeRect(eye);
+    // From the screen of the game to the rectangle of the eye (the same size
+    // as the screen of the game, except for the squeezed side by side), the
+    // sides are rounded the same way so views never leave holes
+    const long long ew = eye_rect.getWidth();
+    const long long eh = eye_rect.getHeight();
+    const long long sw = ScreenSize.Width;
+    const long long sh = ScreenSize.Height;
+    return core::rect<s32>(
+        eye_rect.UpperLeftCorner.X + (s32)(game_viewport.UpperLeftCorner.X * ew / sw),
+        eye_rect.UpperLeftCorner.Y + (s32)(game_viewport.UpperLeftCorner.Y * eh / sh),
+        eye_rect.UpperLeftCorner.X + (s32)(game_viewport.LowerRightCorner.X * ew / sw),
+        eye_rect.UpperLeftCorner.Y + (s32)(game_viewport.LowerRightCorner.Y * eh / sh));
+}   // getStereoViewport
+
+// ----------------------------------------------------------------------------
+void GEVulkanDriver::setActiveCameraViewport(const core::rect<s32>& viewport)
+{
+    if (m_irrlicht_device->getSceneManager() &&
+        m_irrlicht_device->getSceneManager()->getActiveCamera())
+    {
+        GEVulkanCameraSceneNode* cam = static_cast<GEVulkanCameraSceneNode*>
+            (m_irrlicht_device->getSceneManager()->getActiveCamera());
+        cam->setViewPort(viewport);
+    }
+}   // setActiveCameraViewport
+
+// ----------------------------------------------------------------------------
+void GEVulkanDriver::setScreenSizeOverride(const core::dimension2du& size)
+{
+    // Not CNullDriver's: it makes the swapchain again with OnResize, but the
+    // render target is the size of the window, so only the screen of the game
+    // changes
+    if (size == ScreenSizeOverride)
+        return;
+    ScreenSizeOverride = size;
+    const bool valid = size.Width > 0 && size.Height > 0 &&
+        m_stereo_active.m_mode == GSM_SIDE_BY_SIDE;
+    const core::dimension2du screen = valid ? size : WindowSize;
+    if (screen == ScreenSize || screen.Width == 0 || screen.Height == 0)
+        return;
+    if (ViewPort.getWidth() == (s32)ScreenSize.Width &&
+        ViewPort.getHeight() == (s32)ScreenSize.Height)
+        ViewPort = core::rect<s32>(0, 0, screen.Width, screen.Height);
+    ScreenSize = screen;
+    m_clip = getFullscreenClip();
+}   // setScreenSizeOverride
+
+// ----------------------------------------------------------------------------
+/** Queues the images of the eyes which are drawn before everything else
+ *  (the gui) to the swapchain image. */
+void GEVulkanDriver::queueStereoComposition()
+{
+    const core::dimension2du target = getStereoTargetSize();
+    const core::dimension2du tex = m_rtt_texture->getSize();
+    if (target.Width == 0 || target.Height == 0)
+        return;
+    // From the target without the render scale to the texture
+    auto to_source = [&](const core::rect<s32>& r)
+    {
+        return core::rect<s32>(
+            (s32)((long long)r.UpperLeftCorner.X * tex.Width / target.Width),
+            (s32)((long long)r.UpperLeftCorner.Y * tex.Height / target.Height),
+            (s32)((long long)r.LowerRightCorner.X * tex.Width / target.Width),
+            (s32)((long long)r.LowerRightCorner.Y * tex.Height /
+            target.Height));
+    };
+    const core::rect<s32> window(0, 0, WindowSize.Width, WindowSize.Height);
+    for (int eye = 0; eye < 2; eye++)
+    {
+        const core::rect<s32> source = to_source(getStereoEyeRect(eye));
+        if (m_stereo_active.m_mode == GSM_ANAGLYPH)
+        {
+            // Every eye writes only its own channels: the first one (all
+            // channels but the ones of the other eye) replaces the image, the
+            // other one is added to it
+            const video::SColor color = m_stereo_active.m_green_magenta ?
+                (eye == 0 ? video::SColor(255, 0, 255, 0) :
+                video::SColor(255, 255, 0, 255)) :
+                (eye == 0 ? video::SColor(255, 255, 0, 0) :
+                video::SColor(255, 0, 255, 255));
+            GEVulkan2dRenderer::addCompositionImage(m_rtt_texture, window,
+                source, color, eye == 1/*additive*/, window);
+        }
+        else
+        {
+            const core::rect<s32>& dest = m_stereo_active.m_eye_rects[eye];
+            GEVulkan2dRenderer::addCompositionImage(m_rtt_texture, dest,
+                source, video::SColor(255, 255, 255, 255),
+                false/*additive*/, dest);
+        }
+    }
+    GEVulkan2dRenderer::endComposition();
+}   // queueStereoComposition
 
 // ----------------------------------------------------------------------------
 bool GEVulkanDriver::endScene()
@@ -3124,6 +3313,9 @@ void GEVulkanDriver::buildCommandBuffers()
         }
         // No depth buffer in main framebuffer if RTT is used
         render_pass_info.clearValueCount = 1;
+        // Around the images of the eyes (they don't cover the window)
+        if (m_stereo_active.m_mode == GSM_SIDE_BY_SIDE)
+            clear_values[0].color = { 0.0f, 0.0f, 0.0f, 1.0f };
         render_pass_info.renderPass = getRenderPass();
         render_pass_info.framebuffer =
             getSwapChainFramebuffers()[getCurrentImageIndex()];

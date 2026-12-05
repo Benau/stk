@@ -21,6 +21,7 @@
 #include "config/user_config.hpp"
 #include "graphics/camera/camera_fps.hpp"
 #include "graphics/irr_driver.hpp"
+#include "graphics/vr_gyroscope.hpp"
 #include "graphics/shader_based_renderer.hpp"
 #include "graphics/sp/sp_base.hpp"
 #include "guiengine/engine.hpp"
@@ -1269,7 +1270,15 @@ EventPropagation InputManager::input(const SEvent& event)
     {
         MultitouchDevice* device = m_device_manager->getMultitouchDevice();
 
-        if (device && device->isGyroscopeActive())
+        // In VR glasses the phone is on the head: the gyroscope turns the
+        // camera and doesn't steer
+        if (VRGyroscope::onEvent(event))
+        {
+            // Nothing else to do
+        }
+        else if (device && device->isGyroscopeActive() &&
+                 UserConfigParams::m_multitouch_controls ==
+                 MULTITOUCH_CONTROLS_GYROSCOPE)
         {
             m_device_manager->updateMultitouchDevice();
 

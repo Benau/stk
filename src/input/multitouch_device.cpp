@@ -24,6 +24,7 @@
 #include "karts/abstract_kart.hpp"
 #include "karts/controller/controller.hpp"
 #include "graphics/irr_driver.hpp"
+#include "graphics/vr_output.hpp"
 #include "guiengine/modaldialog.hpp"
 #include "guiengine/screen_keyboard.hpp"
 
@@ -269,11 +270,15 @@ void MultitouchDevice::updateDeviceState(unsigned int event_id)
                 button->type <= BUTTON_LOOK_BACKWARDS;
         };
 
+    // With VR glasses only the pause button is there (and used), see
+    // RaceGUIMultitouch::draw
+    const bool vr = VROutput::isEnabled();
+
     const MultitouchEvent& event = m_events[event_id];
     std::vector<MultitouchButton*> linked_buttons;
     for (MultitouchButton* button : m_buttons)
     {
-        if (button == NULL || !is_linked_button(button))
+        if (button == NULL || !is_linked_button(button) || vr)
             continue;
         linked_buttons.push_back(button);
     }
@@ -331,7 +336,8 @@ void MultitouchDevice::updateDeviceState(unsigned int event_id)
     
     for (MultitouchButton* button : m_buttons)
     {
-        if (is_linked_button(button))
+        if (is_linked_button(button) ||
+            (vr && button->type != MultitouchButtonType::BUTTON_ESCAPE))
             continue;
         if (button->pressed && button->event_id == event_id)
         {
@@ -342,7 +348,8 @@ void MultitouchDevice::updateDeviceState(unsigned int event_id)
 
     for (MultitouchButton* button : m_buttons)
     {
-        if (is_linked_button(button))
+        if (is_linked_button(button) ||
+            (vr && button->type != MultitouchButtonType::BUTTON_ESCAPE))
             continue;
         if (pressed_button != NULL && button != pressed_button)
             continue;

@@ -1120,7 +1120,7 @@ void Skin::drawButton(Widget* w, const core::recti &rect,
         if (w->hasTooltip())
         {
             const core::position2di mouse_position =
-                irr_driver->getDevice()->getCursorControl()->getPosition();
+                irr_driver->getMouseLocation();
 
             if (sized_rect.isPointInside(mouse_position))
             {
@@ -1153,7 +1153,7 @@ void Skin::drawButton(Widget* w, const core::recti &rect,
         if (w->hasTooltip())
         {
             const core::position2di mouse_position =
-                irr_driver->getDevice()->getCursorControl()->getPosition();
+                irr_driver->getMouseLocation();
 
             if (rect.isPointInside(mouse_position))
             {
@@ -1288,7 +1288,7 @@ void Skin::drawRatingBar(Widget *w, const core::recti &rect,
     }
 
     if(!w->m_deactivated)
-        ratingBar->setStepValuesByMouse(irr_driver->getDevice()->getCursorControl()->getPosition(), stars_rect);
+        ratingBar->setStepValuesByMouse(irr_driver->getMouseLocation(), stars_rect);
 
     SColor colors[] =  { SColor(100,255,255,255),
                          SColor(100,255,255,255),
@@ -1383,9 +1383,7 @@ void Skin::drawRibbonChild(const core::recti &rect, Widget* widget,
             material2D.UseMipMaps = false;
         }
 
-        const bool mouseIn = rect.isPointInside(irr_driver->getDevice()
-                                                ->getCursorControl()
-                                                ->getPosition()        );
+        const bool mouseIn = rect.isPointInside(irr_driver->getMouseLocation()        );
 
         BoxRenderParams* params;
 
@@ -1439,9 +1437,7 @@ void Skin::drawRibbonChild(const core::recti &rect, Widget* widget,
             material2D.UseMipMaps = false;
         }
 
-        const bool mouseIn = rect.isPointInside(irr_driver->getDevice()
-                                                ->getCursorControl()
-                                                ->getPosition()        );
+        const bool mouseIn = rect.isPointInside(irr_driver->getMouseLocation()        );
 
         BoxRenderParams* params;
 
@@ -1704,8 +1700,7 @@ void Skin::drawRibbonChild(const core::recti &rect, Widget* widget,
 
     if (parent_focused && parentRibbon->m_mouse_focus == widget)
     {
-        if (rect.isPointInside(irr_driver->getDevice()->getCursorControl()
-                                                      ->getPosition()))
+        if (rect.isPointInside(irr_driver->getMouseLocation()))
         {
             addTooltip(widget, true);
         }
@@ -1713,8 +1708,7 @@ void Skin::drawRibbonChild(const core::recti &rect, Widget* widget,
     else if (widget->hasTooltip())
     {
         // Check tooltips for deactivated widgets too
-        if (rect.isPointInside(irr_driver->getDevice()->getCursorControl()
-                                                      ->getPosition()))
+        if (rect.isPointInside(irr_driver->getMouseLocation()))
         {
             addTooltip(widget, true);
         }
@@ -1910,7 +1904,7 @@ void Skin::drawSpinnerBody(const core::recti &rect, Widget* widget,
     {
         // Check tooltips for deactivated widgets too
         const core::position2di mouse_position =
-            irr_driver->getDevice()->getCursorControl()->getPosition();
+            irr_driver->getMouseLocation();
 
         if (sized_rect.isPointInside(mouse_position))
         {
@@ -2052,7 +2046,7 @@ void Skin::drawIconButton(const core::recti &rect, Widget* widget,
     if (icon_widget->hasTooltip())
     {
         const core::position2di mouse_position =
-            irr_driver->getDevice()->getCursorControl()->getPosition();
+            irr_driver->getMouseLocation();
 
         if (rect.isPointInside(mouse_position))
         {
@@ -2083,8 +2077,7 @@ void Skin::drawIconButton(const core::recti &rect, Widget* widget,
         const video::ITexture* t = icon_widget->getTexture();
 
         const bool mouseInside =
-            rect.isPointInside(irr_driver->getDevice()->getCursorControl()
-                                                      ->getPosition());
+            rect.isPointInside(irr_driver->getMouseLocation());
         if (icon_widget->m_highlight_texture != NULL &&
             (mark_focused || mouseInside)                   )
         {
@@ -2177,7 +2170,7 @@ void Skin::drawCheckBox(const core::recti &rect, Widget* widget, bool focused)
     if (focused && widget->hasTooltip())
     {
         const core::position2di mouse_position =
-            irr_driver->getDevice()->getCursorControl()->getPosition();
+            irr_driver->getMouseLocation();
 
         if (rect.isPointInside(mouse_position))
         {
@@ -2188,7 +2181,7 @@ void Skin::drawCheckBox(const core::recti &rect, Widget* widget, bool focused)
     {
         // Check tooltips for deactivated widgets too
         const core::position2di mouse_position =
-            irr_driver->getDevice()->getCursorControl()->getPosition();
+            irr_driver->getMouseLocation();
 
         if (rect.isPointInside(mouse_position))
         {
@@ -2482,7 +2475,7 @@ void Skin::drawTooltip(Widget* widget, bool atMouse)
 
     if (atMouse)
     {
-        pos = irr_driver->getDevice()->getCursorControl()->getPosition();
+        pos = irr_driver->getMouseLocation();
         pos.X -= size.Width / 2;
         pos.Y += 20;
     }

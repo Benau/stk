@@ -91,10 +91,19 @@
 
                 <spacer width="5" height="2%"/>
 
-                <!-- ************ RAY TRACING SETTINGS ************ -->
+                <!-- ************ STEREO 3D SETTINGS ************ -->
                 <div width="100%" height="fit" layout="horizontal-row" id="outer_box" >
                     <spacer width="5%" height="100%" />
-                    <button id="ray_tracing" text="Ray tracing settings..." I18N="In the video settings" align="center"/>
+                    <button id="stereo" text="Stereo 3D settings..." I18N="In the video settings" align="center"/>
+                </div>
+
+                <!-- ************ RAY TRACING SETTINGS (Vulkan only, removed from the layout otherwise) ************ -->
+                <div width="100%" height="fit" layout="vertical-row" id="ray_tracing_box" >
+                    <spacer width="5" height="12"/>
+                    <div width="100%" height="fit" layout="horizontal-row" id="outer_box" >
+                        <spacer width="5%" height="100%" />
+                        <button id="ray_tracing" text="Ray tracing settings..." I18N="In the video settings" align="center"/>
+                    </div>
                 </div>
 
                 <!-- ************ BENCHMARK OPTIONS ************ -->

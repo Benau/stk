@@ -23,6 +23,7 @@
 #include "config/user_config.hpp"
 #include "graphics/irr_driver.hpp"
 #include "graphics/stk_tex_manager.hpp"
+#include "graphics/vr_output.hpp"
 #include "guiengine/abstract_state_manager.hpp"
 #include "guiengine/engine.hpp"
 #include "guiengine/modaldialog.hpp"
@@ -72,6 +73,31 @@ EventHandler::~EventHandler()
 // -----------------------------------------------------------------------------
 
 bool EventHandler::OnEvent (const SEvent &event)
+{
+#ifndef SERVER_ONLY
+    // With VR glasses the positions of the mouse and of the touches have to be
+    // changed from the window to the screen of the game. The device gives the
+    // original event to the gui environment if it's not absorbed, so the
+    // changed event is given to it here.
+    if ((event.EventType == EET_MOUSE_INPUT_EVENT ||
+        event.EventType == EET_TOUCH_INPUT_EVENT) && VROutput::isEnabled())
+    {
+        SEvent mapped = event;
+        if (event.EventType == EET_MOUSE_INPUT_EVENT)
+            VROutput::mapPosition(&mapped.MouseInput.X, &mapped.MouseInput.Y);
+        else
+            VROutput::mapPosition(&mapped.TouchInput.X, &mapped.TouchInput.Y);
+        if (!handleEvent(mapped))
+            GUIEngine::getGUIEnv()->postEventFromUser(mapped);
+        return true;
+    }
+#endif
+    return handleEvent(event);
+}   // OnEvent
+
+// -----------------------------------------------------------------------------
+
+bool EventHandler::handleEvent (const SEvent &event)
 {
     if (!m_accept_events && event.EventType != EET_LOG_TEXT_EVENT) return true;
 

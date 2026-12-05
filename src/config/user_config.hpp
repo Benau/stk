@@ -687,6 +687,59 @@ namespace UserConfigParams
         PARAM_DEFAULT(FloatUserConfigParam(1.0f, "scale_rtts_factor",
         &m_video_group, "Custom value for RTTs resolution. "
                         "Value should be smaller or equal to 1.0"));
+    PARAM_PREFIX IntUserConfigParam         m_anaglyph_mode
+        PARAM_DEFAULT(IntUserConfigParam(0, "anaglyph_mode",
+        &m_video_group, "Anaglyph 3D rendering (OpenGL advanced pipeline "
+                        "or Vulkan): 0 = off, 1 = red-cyan, 2 = green-magenta"));
+    /** The size of the window if the game sees another size (the one of an
+     *  eye with VR glasses with the real proportions, see VROutput), 0
+     *  otherwise. Not saved. */
+    PARAM_PREFIX unsigned                   m_vr_window_width PARAM_DEFAULT(0);
+    PARAM_PREFIX unsigned                   m_vr_window_height PARAM_DEFAULT(0);
+    PARAM_PREFIX IntUserConfigParam         m_vr_mode
+        PARAM_DEFAULT(IntUserConfigParam(0, "vr_mode",
+        &m_video_group, "3D for VR glasses (OpenGL advanced pipeline or Vulkan): "
+                        "0 = off, 1 = side by side (every eye in one half of "
+                        "the window with the real proportions, the game "
+                        "sees a screen with half of the width), 2 = side by "
+                        "side squeezed (every eye is squeezed to half of the "
+                        "width, for 3D TVs and glasses which stretch it). "
+                        "The menus and the HUD are drawn twice. Uses the eye "
+                        "distance and the depth of the anaglyph options"));
+    PARAM_PREFIX FloatUserConfigParam       m_vr_scale
+        PARAM_DEFAULT(FloatUserConfigParam(0.95f, "vr_scale",
+        &m_video_group, "Size of the image of every eye with VR glasses (vr_mode 1, "
+                        "not for 3D TVs), "
+                        "relative to what is left of its half of the screen "
+                        "after the offsets (1 = all of it, the minimum is "
+                        "0.3), the rest is black. The game is drawn for the "
+                        "size of the image, it's not scaled"));
+    PARAM_PREFIX FloatUserConfigParam       m_vr_offset_x
+        PARAM_DEFAULT(FloatUserConfigParam(0.05f, "vr_offset_x",
+        &m_video_group, "Horizontal offset of the image of every eye with VR "
+                        "glasses, relative to the width of its half of the "
+                        "screen. Positive moves the images towards the middle "
+                        "of the screen, negative away from it (up to 0.35). "
+                        "The image gets narrower, the game uses the new "
+                        "size"));
+    PARAM_PREFIX FloatUserConfigParam       m_vr_offset_y
+        PARAM_DEFAULT(FloatUserConfigParam(0.0f, "vr_offset_y",
+        &m_video_group, "Vertical offset of the images of the eyes with VR "
+                        "glasses, relative to the height of the screen. "
+                        "Positive moves them down (up to 0.35). The image "
+                        "gets lower, the game uses the new size"));
+    PARAM_PREFIX BoolUserConfigParam        m_vr_gyro
+        PARAM_DEFAULT(BoolUserConfigParam(false, "vr_gyro",
+        &m_video_group, "Android only: turn the camera with the gyroscope of "
+                        "the phone when it's in VR glasses (vr_mode 1)"));
+    PARAM_PREFIX FloatUserConfigParam       m_anaglyph_separation
+        PARAM_DEFAULT(FloatUserConfigParam(0.2f, "anaglyph_separation",
+        &m_video_group, "Distance between the two eyes of anaglyph 3D in "
+                        "world units. A negative value swaps the eyes"));
+    PARAM_PREFIX FloatUserConfigParam       m_anaglyph_convergence
+        PARAM_DEFAULT(FloatUserConfigParam(6.0f, "anaglyph_convergence",
+        &m_video_group, "Distance in front of the camera in world units "
+                        "where objects appear at screen depth in anaglyph 3D"));
     PARAM_PREFIX IntUserConfigParam         m_max_texture_size
         PARAM_DEFAULT(IntUserConfigParam(512, "max_texture_size",
         &m_video_group, "Max texture size when high definition textures are "

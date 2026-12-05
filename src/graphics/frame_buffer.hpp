@@ -131,7 +131,7 @@ public:
         glBlitFramebuffer(0, 0, (int)src.m_width, (int)src.m_height, 0, 0,
                           (int)dst.m_width, (int)dst.m_height, mask, filter);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, irr_driver->getDefaultFramebuffer());
     }
     // ------------------------------------------------------------------------
     void blitToDefault(size_t x0, size_t y0, size_t x1, size_t y1)

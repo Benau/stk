@@ -143,7 +143,13 @@ void GEFinalEffects::prepareCamera(Camera* camera, float dt)
 
         // Same as PostProcessing::renderMotionBlur
         const unsigned index = camera->getIndex();
-        if (UserConfigParams::m_motionblur && index < m_boost_time.size())
+        // The blur compares with the previous frame of the camera, which has
+        // two views with the stereo output (the other eye would be seen as
+        // motion)
+        GE::GEVulkanDriver* gevk = GE::getVKDriver();
+        const bool stereo = gevk && gevk->isStereoEnabled();
+        if (UserConfigParams::m_motionblur && !stereo &&
+            index < m_boost_time.size())
             data.m_values[UD_MOTION_BLUR_AMOUNT] = m_boost_time[index] *
                 10.0f * MotionBlur::getFrameRateFactor(dt);
     }

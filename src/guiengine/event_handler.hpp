@@ -98,6 +98,9 @@ namespace GUIEngine
          */
         bool OnEvent (const irr::SEvent &event);
 
+        /** The events (with the positions of the game) are handled here. */
+        bool handleEvent (const irr::SEvent &event);
+
         /**
          * When the input module is done processing an input and mapped it to an action,
          * and this action needs to be applied to the GUI (e.g. fire pressed, left

@@ -20,6 +20,7 @@
 #include "graphics/shader_based_renderer.hpp"
 
 #include "config/user_config.hpp"
+#include "graphics/anaglyph.hpp"
 #include "graphics/camera/camera.hpp"
 #include "graphics/central_settings.hpp"
 #include "graphics/cpu_particle_manager.hpp"
@@ -37,6 +38,8 @@
 #include "graphics/sp/sp_shader.hpp"
 #include "graphics/texture_shader.hpp"
 #include "graphics/text_billboard_drawer.hpp"
+#include "graphics/vr_gyroscope.hpp"
+#include "graphics/vr_output.hpp"
 #include "items/item_manager.hpp"
 #include "items/powerup_manager.hpp"
 #include "modes/world.hpp"
@@ -56,6 +59,23 @@ void ShaderBasedRenderer::setRTT(RTT* rtts)
 {
     m_rtts = rtts;
 } //setRTT
+
+// ----------------------------------------------------------------------------
+namespace
+{
+    // ------------------------------------------------------------------------
+    /** Only the color channels of the eye are written to the screen. */
+    void setAnaglyphColorMask(int eye)
+    {
+        // Mode 1: red-cyan, mode 2: green-magenta
+        const bool left_red = UserConfigParams::m_anaglyph_mode != 2;
+        const bool left_green = !left_red;
+        if (eye == 0)
+            glColorMask(left_red, left_green, GL_FALSE, GL_TRUE);
+        else
+            glColorMask(!left_red, !left_green, GL_TRUE, GL_TRUE);
+    }   // setAnaglyphColorMask
+}   // anonymous namespace
 
 // ----------------------------------------------------------------------------
 void ShaderBasedRenderer::prepareForwardRenderer()
@@ -543,7 +563,8 @@ void ShaderBasedRenderer::debugPhysics()
 
 // ----------------------------------------------------------------------------
 void ShaderBasedRenderer::renderPostProcessing(Camera * const camera,
-                                               bool first_cam, float dt)
+                                               bool first_cam, float dt,
+                                               int anaglyph_eye)
 {
     scene::ICameraSceneNode * const camnode = camera->getCameraSceneNode();
     const core::recti &viewport = camera->getViewport();
@@ -583,12 +604,17 @@ void ShaderBasedRenderer::renderPostProcessing(Camera * const camera,
     else
     {
         glBindFramebuffer(GL_FRAMEBUFFER, irr_driver->getDefaultFramebuffer());
-        if (first_cam)
+        // The second eye must not clear what the first eye wrote
+        if (first_cam && anaglyph_eye <= 0)
         {
              glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         }
         camera->activate();
+        if (anaglyph_eye >= 0)
+            setAnaglyphColorMask(anaglyph_eye);
         m_post_processing->renderPassThrough(fbo->getRTT()[0], viewport.LowerRightCorner.X - viewport.UpperLeftCorner.X, viewport.LowerRightCorner.Y - viewport.UpperLeftCorner.Y);
+        if (anaglyph_eye >= 0)
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     }
     glBindVertexArray(0);
 } //renderPostProcessing
@@ -714,8 +740,7 @@ void ShaderBasedRenderer::addSunLight(const core::vector3df &pos)
 void ShaderBasedRenderer::render(float dt, bool is_loading)
 {
     World *world = World::getWorld(); // Never NULL.
-    Track *track = Track::getCurrentTrack();
-    
+
     RaceGUIBase *rg = world->getRaceGUI();
     if (rg) rg->update(dt);
 
@@ -731,6 +756,48 @@ void ShaderBasedRenderer::render(float dt, bool is_loading)
         PROFILER_POP_CPU_MARKER();
     }
 
+    // For VR glasses the whole frame (including the HUD and the menus) is
+    // drawn once for each eye, and the images are shown next to each other
+    VROutput* vr_output = VROutput::get();
+    // Opens the gyroscope (if it's used for the camera), once for both eyes
+    VRGyroscope::update();
+    if (VROutput::isEnabled() &&
+        vr_output->prepare(irr_driver->getActualScreenSize().Width,
+                           irr_driver->getActualScreenSize().Height))
+    {
+        for (int eye = 0; eye < 2; eye++)
+        {
+            vr_output->beginEye(eye);
+            // Only the first eye updates anything which depends on the time
+            renderFrame(eye == 0 ? dt : 0.0f, is_loading, eye);
+        }
+        vr_output->endEyes();
+        vr_output->present();
+    }
+    else
+    {
+        renderFrame(dt, is_loading, -1);
+    }
+
+    PROFILER_PUSH_CPU_MARKER("EndScene", 0x45, 0x75, 0x45);
+    irr_driver->getVideoDriver()->endScene();
+    PROFILER_POP_CPU_MARKER();
+
+    m_post_processing->update(dt);
+} //render
+
+// ----------------------------------------------------------------------------
+/** Draws the 3D scene, the HUD and the gui to the framebuffer of the window,
+ *  but doesn't end the scene.
+ *  \param vr_eye -1 if it's not for VR glasses, 0 for the left eye and 1 for
+ *         the right eye. */
+void ShaderBasedRenderer::renderFrame(float dt, bool is_loading, int vr_eye)
+{
+    World *world = World::getWorld(); // Never NULL.
+    Track *track = Track::getCurrentTrack();
+
+    RaceGUIBase *rg = world->getRaceGUI();
+
     assert(Camera::getNumCameras() < MAX_PLAYER_COUNT + 1);
     for(unsigned int cam = 0; cam < Camera::getNumCameras(); cam++)
     {
@@ -744,36 +811,81 @@ void ShaderBasedRenderer::render(float dt, bool is_loading)
         PROFILER_PUSH_CPU_MARKER(oss.str().c_str(), (cam+1)*60,
                                  0x00, 0x00);
         camera->activate(!CVS->isDeferredEnabled());
-        rg->preRenderCallback(camera);   // adjusts start referee
+        if (vr_eye <= 0)
+            rg->preRenderCallback(camera);   // adjusts start referee
         irr_driver->getSceneManager()->setActiveCamera(camnode);
 
-        computeMatrixesAndCameras(camnode, m_rtts->getWidth(), m_rtts->getHeight());
-        if (CVS->isDeferredEnabled())
+        // Anaglyph 3D: the scene is rendered once for each eye, from a
+        // slightly moved camera, and every eye only writes its own color
+        // channels to the screen
+        // With VR glasses only the eye of the frame is rendered, from a
+        // slightly moved camera too, and the whole color is written
+        const bool anaglyph = CVS->isDeferredEnabled() && !is_loading &&
+                              vr_eye < 0 && UserConfigParams::m_anaglyph_mode > 0;
+        const bool stereo = anaglyph || vr_eye >= 0;
+        const Anaglyph::SavedCamera orig_camera(camnode);
+        const unsigned first_eye = vr_eye >= 0 ? (unsigned)vr_eye : 0;
+        const unsigned end_eye = anaglyph ? 2 : first_eye + 1;
+
+        for (unsigned eye = first_eye; eye < end_eye; eye++)
         {
-            renderSceneDeferred(camnode, dt, track->hasShadows(), false);
+            // Time based updates (lights fading in...) only for the first eye
+            const float scene_dt = eye == first_eye ? dt : 0.0f;
+            if (stereo)
+            {
+                // Don't write in the ubo which the first eye may still use
+                if (anaglyph && eye > 0)
+                {
+                    SP::sp_cur_buf_id[cam] = (SP::sp_cur_buf_id[cam] + 1) % 3;
+                }
+                Anaglyph::setEye(camnode, orig_camera, (int)eye);
+                camera->setPreviousPVMatrix(m_anaglyph_prev_pv[cam][eye]);
+            }
+
+            computeMatrixesAndCameras(camnode, m_rtts->getWidth(), m_rtts->getHeight());
+            if (CVS->isDeferredEnabled())
+            {
+                renderSceneDeferred(camnode, scene_dt, track->hasShadows(), false);
+            }
+            else
+            {
+                renderScene(camnode, scene_dt, track->hasShadows(), false);
+            }
+
+            if (irr_driver->getBoundingBoxesViz())
+            {
+                glEnable(GL_DEPTH_TEST);
+                glDepthMask(GL_TRUE);
+                SP::drawBoundingBoxes();
+                m_draw_calls.renderBoundingBoxes();
+            }
+
+            debugPhysics();
+
+            if (CVS->isDeferredEnabled() && !is_loading)
+            {
+                renderPostProcessing(camera, cam == 0, dt,
+                                     anaglyph ? (int)eye : -1);
+            }
+
+            if (stereo)
+                m_anaglyph_prev_pv[cam][eye] = irr_driver->getProjViewMatrix();
+        }
+
+        if (stereo)
+        {
+            // Back to the camera of the player
+            Anaglyph::restoreCamera(camnode, orig_camera);
+            camnode->render();
+            irr_driver->setViewMatrix(irr_driver->getVideoDriver()
+                                      ->getTransform(video::ETS_VIEW));
+            irr_driver->genProjViewMatrix();
         }
         else
         {
-            renderScene(camnode, dt, track->hasShadows(), false);
+            // Save projection-view matrix for the next frame
+            camera->setPreviousPVMatrix(irr_driver->getProjViewMatrix());
         }
-
-        if (irr_driver->getBoundingBoxesViz())
-        {
-            glEnable(GL_DEPTH_TEST);
-            glDepthMask(GL_TRUE);
-            SP::drawBoundingBoxes();
-            m_draw_calls.renderBoundingBoxes();
-        }
-
-        debugPhysics();
-        
-        if (CVS->isDeferredEnabled() && !is_loading)
-        {
-            renderPostProcessing(camera, cam == 0, dt);
-        }
-
-        // Save projection-view matrix for the next frame
-        camera->setPreviousPVMatrix(irr_driver->getProjViewMatrix());
 
         PROFILER_POP_CPU_MARKER();
 
@@ -825,12 +937,7 @@ void ShaderBasedRenderer::render(float dt, bool is_loading)
     drawDebugMeshes();
 #endif
 
-    PROFILER_PUSH_CPU_MARKER("EndScene", 0x45, 0x75, 0x45);
-    irr_driver->getVideoDriver()->endScene();
-    PROFILER_POP_CPU_MARKER();
-
-    m_post_processing->update(dt);
-} //render
+}   // renderFrame
 
 // ----------------------------------------------------------------------------
 std::unique_ptr<RenderTarget> ShaderBasedRenderer::createRenderTarget(const irr::core::dimension2du &dimension,

@@ -18,10 +18,12 @@
 #ifndef SERVER_ONLY
 #include "graphics/fixed_pipeline_renderer.hpp"
 #include "config/user_config.hpp"
+#include "graphics/anaglyph.hpp"
 #include "graphics/camera/camera.hpp"
 #include "graphics/ge_final_effects.hpp"
 #include "graphics/ge_rtt_test.hpp"
 #include "graphics/irr_driver.hpp"
+#include "graphics/vr_gyroscope.hpp"
 #include "graphics/weather.hpp"
 #include "graphics/render_target.hpp"
 #include "modes/world.hpp"
@@ -29,6 +31,7 @@
 #include "utils/profiler.hpp"
 
 #include <ge_main.hpp>
+#include <ge_vulkan_driver.hpp>
 
 #include <ISceneManager.h>
 #include <IVideoDriver.h>
@@ -81,6 +84,14 @@ void FixedPipelineRenderer::render(float dt, bool is_loading)
     RaceGUIBase *rg = world->getRaceGUI();
     if (rg) rg->update(dt);
 
+    // Anaglyph 3D and VR glasses (GE Vulkan only): every camera is drawn twice
+    // from a left and a right eye, to the places of the eyes in the render
+    // target (see GEVulkanDriver::getStereoViewport), the driver puts them
+    // together and draws the gui for every eye
+    GE::GEVulkanDriver* gevk = GE::getVKDriver();
+    const bool stereo = gevk && gevk->isStereoEnabled();
+    // Opens the gyroscope (if it's used for the camera), once for both eyes
+    VRGyroscope::update();
 
     for(unsigned int i=0; i<Camera::getNumCameras(); i++)
     {
@@ -97,13 +108,36 @@ void FixedPipelineRenderer::render(float dt, bool is_loading)
 
         // Lightning quad of this camera only (GLSL renderer doesn't use this)
         Weather* weather = Weather::getInstance();
-        if (weather)
-            weather->prepareLightning(camera);
 
-        irr_driver->getSceneManager()->drawAll();
-
-        if (weather)
-            weather->finishLightning();
+        if (!stereo)
+        {
+            if (weather)
+                weather->prepareLightning(camera);
+            irr_driver->getSceneManager()->drawAll();
+            if (weather)
+                weather->finishLightning();
+        }
+        else
+        {
+            scene::ICameraSceneNode* camnode = camera->getCameraSceneNode();
+            const core::recti game_viewport = camera->getViewport();
+            const Anaglyph::SavedCamera orig_camera(camnode);
+            for (int eye = 0; eye < 2; eye++)
+            {
+                Anaglyph::setEye(camnode, orig_camera, eye);
+                gevk->setActiveCameraViewport(
+                    gevk->getStereoViewport(game_viewport, eye));
+                if (weather)
+                    weather->prepareLightning(camera);
+                irr_driver->getSceneManager()->drawAll();
+                if (weather)
+                    weather->finishLightning();
+            }
+            // Back to the camera of the player, which the gui uses
+            Anaglyph::restoreCamera(camnode, orig_camera);
+            camnode->render();
+            gevk->setActiveCameraViewport(game_viewport);
+        }
 
         // Test of several drawAll for a separate RTT (GE Vulkan), only active
         // with STK_GE_RTT_TEST environment variable

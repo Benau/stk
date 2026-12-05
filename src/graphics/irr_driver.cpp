@@ -52,6 +52,7 @@
 #include "graphics/sp/sp_texture_manager.hpp"
 #include "graphics/stk_text_billboard.hpp"
 #include "graphics/stk_tex_manager.hpp"
+#include "graphics/vr_output.hpp"
 #include "graphics/sun.hpp"
 #include "guiengine/dialog_queue.hpp"
 #include "guiengine/engine.hpp"
@@ -1070,7 +1071,13 @@ void IrrDriver::hidePointer()
 
 core::position2di IrrDriver::getMouseLocation()
 {
-    return this->getDevice()->getCursorControl()->getPosition();
+    core::position2di position =
+        this->getDevice()->getCursorControl()->getPosition();
+#ifndef SERVER_ONLY
+    // With VR glasses it's the position in the window
+    VROutput::mapPosition(&position.X, &position.Y);
+#endif
+    return position;
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1172,6 +1179,13 @@ void IrrDriver::applyResolutionSettings(bool recreate_device)
         delete m_renderer;
         m_renderer = NULL;
         SharedGPUObjects::reset();
+#ifndef SERVER_ONLY
+        // The old GL context is gone with its objects, the new device has the
+        // size of the window again (it's set again when it's updated)
+        VROutput::get()->forgetResources();
+        UserConfigParams::m_vr_window_width = 0;
+        UserConfigParams::m_vr_window_height = 0;
+#endif
 
         SP::setMaxTextureSize();
         initDevice();
@@ -2222,6 +2236,8 @@ void IrrDriver::handleWindowResize()
         m_actual_screen_size = new_size;
         UserConfigParams::m_width = m_actual_screen_size.Width;
         UserConfigParams::m_height = m_actual_screen_size.Height;
+        // With VR glasses both the size of the screen and the native scale of the
+        // device are the ones of an eye, so this is still the window
         UserConfigParams::m_real_width = (unsigned)((float)m_actual_screen_size.Width / m_device->getNativeScaleX());
         UserConfigParams::m_real_height = (unsigned)((float)m_actual_screen_size.Height / m_device->getNativeScaleY());
         resizeWindow();
@@ -2273,6 +2289,19 @@ void IrrDriver::update(float dt, bool is_loading)
         m_resolution_changing = RES_CHANGE_NONE;
     }
 
+#ifndef SERVER_ONLY
+    // VR glasses with the real proportions: the game sees the size of one
+    // eye instead of the window (it's a window resize for it, handled below)
+    int vr_window_w = 0, vr_window_h = 0;
+    // GE Vulkan makes the places of the eyes in its render target for it (it
+    // has to be known before the size of the screen)
+    VROutput::updateStereo();
+    const core::dimension2du vr_size = VROutput::getScreenSize(&vr_window_w,
+                                                               &vr_window_h);
+    m_video_driver->setScreenSizeOverride(vr_size);
+    UserConfigParams::m_vr_window_width = vr_size.Width > 0 ? vr_window_w : 0;
+    UserConfigParams::m_vr_window_height = vr_size.Height > 0 ? vr_window_h : 0;
+#endif
     handleWindowResize();
 
     if (show_dialog_yes)
@@ -2319,11 +2348,18 @@ void IrrDriver::update(float dt, bool is_loading)
         m_video_driver->beginScene(/*backBuffer clear*/ true, /*zBuffer*/ true,
                                    video::SColor(255,100,101,140));
 
+        // For VR glasses the menu is drawn once (it's not 3D) and shown in
+        // both halves of the window
+        const bool vr = VROutput::beginGui();
+
         GUIEngine::render(dt, is_loading);
         if (m_render_nw_debug && !is_loading)
         {
             renderNetworkDebug();
         }
+
+        if (vr)
+            VROutput::endGui();
         m_video_driver->endScene();
 #endif
     }
@@ -2674,6 +2710,8 @@ unsigned int IrrDriver::getRealTime()
 // --------------------------------------------------------------------------------------------
 u32 IrrDriver::getDefaultFramebuffer() const
 {
+    if (m_default_framebuffer_redirected)
+        return m_default_framebuffer_redirect;
     return m_video_driver->getDefaultFramebuffer();
 }
 
