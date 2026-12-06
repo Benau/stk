@@ -55,10 +55,7 @@ private:
     virtual void afterOperation() OVERRIDE
     {
         Online::HTTPRequest::afterOperation();
-        if (isCancelled())
-            return;
-        m_extraction_error = !file_manager->fileExists(getFileName());
-        if (m_extraction_error)
+        if (isCancelled() || getProgress() != 1.0f)
             return;
 
         std::string tmp_extract = file_manager->getAddonsFile("tmp_extract");
@@ -74,7 +71,7 @@ private:
     }
 public:
     AddonsPackRequest(const std::string& url)
-    : HTTPRequest(StringUtils::getBasename(url), /*priority*/5)
+    : HTTPRequest("tmp/addons-pack.zip", /*priority*/5)
     {
         m_extraction_error = true;
         m_background_download = false;
@@ -82,14 +79,6 @@ public:
             url.find("http://") != std::string::npos)
         {
             setURL(url);
-            std::string illegal_chars = "/\\:*\"?<>|";
-            for(unsigned i = 0; i < m_filename.size(); i++)
-            {
-                if(illegal_chars.find(m_filename[i]) != std::string::npos)
-                {
-                    m_filename[i] = '-';
-                }
-            }
             setDownloadAssetsRequest(true);
         }
         else
