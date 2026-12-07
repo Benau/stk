@@ -357,7 +357,7 @@ Translations::Translations() //: m_dictionary_manager("UTF-16")
 
     std::string language;
 
-    if(p_language)
+    if (p_language && *p_language)
     {
         language=p_language;
     }
