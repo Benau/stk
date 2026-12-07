@@ -196,6 +196,7 @@ void Online::HTTPRequest::operation()
     curl_easy_setopt(curl_session, CURLOPT_USERAGENT, uagent.c_str());
 
     m_result_code = curl_easy_perform(curl_session);
+    curl_easy_getinfo(curl_session, CURLINFO_RESPONSE_CODE, &m_http_status);
     Request::operation();
 
     if (fout)

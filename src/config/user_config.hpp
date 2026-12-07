@@ -904,6 +904,13 @@ namespace UserConfigParams
     PARAM_PREFIX BoolUserConfigParam m_race_chat
         PARAM_DEFAULT(BoolUserConfigParam(true, "race-chat",
         &m_network_group, "Enable chatting during races."));
+    PARAM_PREFIX StringUserConfigParam m_chat_translation_url
+        PARAM_DEFAULT(StringUserConfigParam("", "chat-translation-url",
+        &m_network_group, "LibreTranslate base URL for on-demand lobby chat "
+        "translation. Empty disables translation. Use HTTPS or loopback HTTP."));
+    PARAM_PREFIX StringUserConfigParam m_chat_translation_key
+        PARAM_DEFAULT(StringUserConfigParam("", "chat-translation-api-key",
+        &m_network_group, "LibreTranslate API key (optional on loopback)."));
     PARAM_PREFIX BoolUserConfigParam m_ipv6_lan
         PARAM_DEFAULT(BoolUserConfigParam(true, "ipv6-lan",
         &m_network_group, "Enable IPv6 LAN server discovery."));
