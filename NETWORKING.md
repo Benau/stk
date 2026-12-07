@@ -1,5 +1,33 @@
 # Online networking games for STK
 
+## Translating lobby chat
+
+Translation is off by default. To enable it, set these attributes on the
+existing `<Network>` element of your client `config.xml`, with STK closed:
+
+```xml
+chat-translation-url="http://127.0.0.1:5000"
+chat-translation-api-key=""
+```
+
+Use the base URL, not `/translate`. For a non-loopback service, use HTTPS
+and set its API key. The key is stored in the client config, not sent to
+the STK game server. Internet access and lobby chat must be enabled.
+When entering the lobby STK checks access and UI language support in the
+background with a single `/translate` request for the fixed word `Hello`.
+It sends no player text during this check, and keeps both globes hidden
+unless the check succeeds. Look for `ChatTranslation` in `stdout.log` for
+the result. The client uses `zh-Hant` for Taiwanese and Hong Kong Chinese,
+`zh-Hans` for mainland Chinese, `pt-BR` for Brazilian Portuguese and `tl`
+for Filipino. Other regional locales use the base language (e.g. `fr_CA` → `fr`).
+
+Click the globe appended to a player message to translate it to the UI
+language. Click it again to switch between the translation and original.
+The globe beside Send translates your draft back to the last detected
+language. Review the result and press Send yourself. Only text you choose
+to translate is submitted to the configured service. If the service fails,
+the controls disappear; re-enter the lobby to check it again.
+
 ## Hosting server
 First of all, you can compile STK with `-DSERVER_ONLY=ON` which will produce a GUI-less STK binary optimized for size and memory usage, useful for situation like in VPS.
 The dependencies for RHEL/CentOS 7 are installed with:
