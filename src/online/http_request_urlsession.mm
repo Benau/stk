@@ -91,6 +91,8 @@ void Online::HTTPRequest::operation()
     NSURLSessionDataTask *task = [session dataTaskWithRequest:request
                                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error)
     {
+        if ([response isKindOfClass:[NSHTTPURLResponse class]])
+            blockSelf->m_http_status = [(NSHTTPURLResponse *)response statusCode];
         if (error)
         {
             blockSelf->m_result_code = [error code];

@@ -978,7 +978,7 @@ void ClientLobby::handleChat(Event* event, bool command_answer)
     if (message.size() > 0)
     {
         if (GUIEngine::getCurrentScreen() == NetworkingLobby::getInstance())
-            NetworkingLobby::getInstance()->addMoreServerInfo(message);
+            NetworkingLobby::getInstance()->addMoreServerInfo(message, !command_answer);
         else if (UserConfigParams::m_race_chat)
             MessageQueue::add(MessageQueue::MT_GENERIC, message);
     }

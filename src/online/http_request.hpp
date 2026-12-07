@@ -61,6 +61,7 @@ namespace Online
 
         /** Result code from request implementation, 0 if succeeded. */
         int64_t m_result_code;
+        long m_http_status;
 
         /** String to store the received data in. */
         std::string m_string_buffer;
@@ -99,6 +100,8 @@ namespace Online
         // ------------------------------------------------------------------------
         /** Returns true if there was an error downloading the file. */
         virtual bool hadDownloadError() const        { return m_result_code != 0; }
+        // ------------------------------------------------------------------------
+        long getHTTPStatus() const                        { return m_http_status; }
         // ------------------------------------------------------------------------
         void setDownloadAssetsRequest(bool val)
                                                { m_download_assets_request = val; }

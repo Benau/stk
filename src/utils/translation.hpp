@@ -89,6 +89,7 @@ public:
     std::string              getCurrentLanguageName();
 
     std::string              getCurrentLanguageNameCode();
+    const std::string& getCurrentLanguageTag() const { return m_current_language_tag; }
 
     const std::string        getLocalizedName(const std::string& str) const;
 

@@ -32,6 +32,7 @@ class Server;
 class ScrollSwipe;
 enum KartTeam : int8_t;
 struct LobbyPlayer;
+namespace Online { class ChatTranslationRequest; }
 
 namespace GUIEngine
 {
@@ -84,6 +85,32 @@ private:
     std::vector<gui::GlyphLayout> m_server_info_full; // Full chat history (not trimmed)
     std::vector<size_t> m_chat_line_ends;
 
+    struct TranslatableMessage
+    {
+        core::stringw prefix, original, translated;
+        std::string language;
+        bool show_translation;
+        TranslatableMessage();
+    };
+    using Paragraph = std::shared_ptr<std::u32string>;
+    std::map<Paragraph, TranslatableMessage> m_chat_messages;
+    std::shared_ptr<Online::ChatTranslationRequest> m_translation_request;
+    Paragraph m_pending_paragraph;
+    core::stringw m_pending_draft;
+    std::string m_ui_target, m_reply_language;
+    bool m_translation_ready;
+    GUIEngine::ButtonWidget* m_translate_button;
+
+    void beginTranslationProbe();
+    void updateTranslation();
+    void stopTranslation();
+    void updateTranslateButton();
+    void translateDraft();
+    void translateMessage(const Paragraph& paragraph);
+    void reshapeMessages(const Paragraph& only = nullptr);
+    Paragraph shapeChatParagraph(const core::stringw& text,
+                                 std::vector<gui::GlyphLayout>& glyphs);
+
     core::stringw m_start_text, m_ready_text, m_live_join_text,
         m_configuration_text, m_spectate_text, m_install_addon_text,
         m_header_text;
@@ -119,7 +146,7 @@ private:
     /** \brief implement optional callback from parent class GUIEngine::Screen */
     virtual void unloaded() OVERRIDE;
 
-    virtual void onTextUpdated() OVERRIDE {}
+    virtual void onTextUpdated() OVERRIDE;
     virtual bool onEnterPressed(const irr::core::stringw& text) OVERRIDE;
     void updatePlayerPings();
     s32 getChatTextWidth() const;
@@ -151,7 +178,7 @@ public:
     virtual bool onEscapePressed() OVERRIDE;
 
     void finishAddingPlayers();
-    void addMoreServerInfo(core::stringw info);
+    void addMoreServerInfo(core::stringw info, bool player_chat = false);
     void setJoinedServer(std::shared_ptr<Server> server);
     void updateServerInfos();
     void updatePlayers();

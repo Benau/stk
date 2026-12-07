@@ -51,12 +51,14 @@
 #include "network/stk_host.hpp"
 #include "network/network_timer_synchronizer.hpp"
 #include "online/link_helper.hpp"
+#include "online/chat_translation.hpp"
 #include "states_screens/dialogs/addons_pack.hpp"
 #include "states_screens/dialogs/splitscreen_player_dialog.hpp"
 #include "states_screens/dialogs/network_player_dialog.hpp"
 #include "states_screens/dialogs/server_configuration_dialog.hpp"
 #include "states_screens/state_manager.hpp"
 #include "tracks/track.hpp"
+#include "utils/log.hpp"
 #include "utils/string_utils.hpp"
 #include "utils/translation.hpp"
 
@@ -66,6 +68,18 @@
 
 using namespace Online;
 using namespace GUIEngine;
+
+static const core::stringw& translationGlobe()
+{
+    static const core::stringw globe = StringUtils::utf32ToWide(U"\U0001F310\uFE0F");
+    return globe;
+}
+
+static const std::u32string translation_suffix = U" \U0001F310\uFE0F";
+
+NetworkingLobby::TranslatableMessage::TranslatableMessage() : show_translation(false)
+{
+}
 
 /** This is the lobby screen that is shown on all clients, but not on the
  *  server. It shows currently connected clients, and allows the 'master'
@@ -79,7 +93,8 @@ using namespace GUIEngine;
  *  data structure in LobbyProtocol::loadWorld().
  */
 // ----------------------------------------------------------------------------
-NetworkingLobby::NetworkingLobby() : Screen("online/networking_lobby.stkgui")
+NetworkingLobby::NetworkingLobby() : Screen("online/networking_lobby.stkgui"),
+    m_translation_ready(false), m_translate_button(NULL)
 {
     m_header_text_width = 0;
 
@@ -135,6 +150,7 @@ void NetworkingLobby::loadedFromFile()
 
     m_send_button = getWidget<ButtonWidget>("send");
     assert(m_send_button != NULL);
+    m_translate_button = getWidget<ButtonWidget>("translate-draft");
 
     m_emoji_button = getWidget<ButtonWidget>("emoji");
     assert(m_emoji_button != NULL);
@@ -224,6 +240,9 @@ void NetworkingLobby::init()
     m_send_button->setActive(false);
     // Unicode enter arrow
     m_send_button->setText(L"\u21B2");
+    m_translate_button->setText(translationGlobe());
+    m_translate_button->setTooltip(_("Translate your draft into the last translated message’s language"));
+    updateTranslateButton();
     m_emoji_button->setVisible(false);
     m_emoji_button->setActive(false);
     // Unicode smile emoji
@@ -251,6 +270,7 @@ void NetworkingLobby::init()
             m_send_button->setActive(true);
             m_emoji_button->setVisible(true);
             m_emoji_button->setActive(true);
+            beginTranslationProbe();
         }
         else
         {
@@ -347,8 +367,16 @@ void NetworkingLobby::init()
             std::shared_ptr<std::u32string> s;
             int glyph_idx = -1;
             int cluster = text->getCluster(mouse.X, mouse.Y, &s, &glyph_idx);
-            if (cluster == -1 || (unsigned)cluster > s->size())
+            if (cluster < 0 || !s || (size_t)cluster >= s->size())
                 return false;
+            const auto message = lobby->m_chat_messages.find(s);
+            const bool has_action = lobby->m_translation_ready &&
+                message != lobby->m_chat_messages.end();
+            if (has_action && (size_t)cluster > s->size() - translation_suffix.size())
+            {
+                lobby->translateMessage(s);
+                return true;
+            }
             const std::vector<gui::GlyphLayout>& gls = text->getGlyphLayouts();
             int start_cluster = -1;
             const std::u32string ia = U"/installaddon ";
@@ -367,6 +395,14 @@ void NetworkingLobby::init()
             }
             return true;
 handle_player_message_copy:
+            if (message != lobby->m_chat_messages.end())
+            {
+                const auto& entry = message->second;
+                GUIEngine::getGUIEnv()->getOSOperator()->copyToClipboard(
+                    StringUtils::wideToUtf8(entry.show_translation ? entry.translated :
+                        entry.original).c_str());
+                return true;
+            }
             size_t start = s->substr(0, cluster).rfind(U'\n');
             size_t end = s->substr(cluster, s->size()).find(U'\n');
             if (start == std::string::npos)
@@ -416,10 +452,44 @@ handle_player_message_copy:
 }   // init
 
 // ----------------------------------------------------------------------------
-void NetworkingLobby::addMoreServerInfo(core::stringw info)
+void NetworkingLobby::addMoreServerInfo(core::stringw info, bool player_chat)
 {
 #ifndef SERVER_ONLY
+    TranslatableMessage message;
+    if (player_chat && !(UserConfigParams::m_chat_translation_url == "") &&
+        info.findFirst(L'\n') < 0 && info.findFirst(L'\r') < 0)
+    {
+        const int separator = info.find(L": ");
+        const unsigned body = separator + 2u;
+        if (separator > 0 && body < info.size())
+        {
+            message.prefix = info.subString(0, body);
+            message.original = info.subString(body, info.size() - body);
+            if (m_translation_ready)
+                info += StringUtils::utf32ToWide(translation_suffix);
+        }
+    }
     std::vector<GlyphLayout> cur_info;
+    auto paragraph = shapeChatParagraph(info, cur_info);
+    if (paragraph && !message.original.empty())
+        m_chat_messages.emplace(paragraph, std::move(message));
+    const size_t start = m_server_info_full.size();
+    m_server_info_full.insert(m_server_info_full.end(), cur_info.begin(), cur_info.end());
+    gui::GlyphLayout new_line = { 0 };
+    new_line.flags = gui::GLF_NEWLINE;
+    m_server_info_full.push_back(new_line);
+    indexChatLines(start);
+    if (m_chat_scrollbar)
+        m_chat_auto_scroll = isChatAtBottom();
+    updateServerInfos();
+#endif
+}   // addMoreServerInfo
+
+// ----------------------------------------------------------------------------
+#ifndef SERVER_ONLY
+NetworkingLobby::Paragraph NetworkingLobby::shapeChatParagraph(const core::stringw& info,
+    std::vector<GlyphLayout>& cur_info)
+{
     font_manager->initGlyphLayouts(info, cur_info, gui::SF_DISABLE_CACHE |
         gui::SF_ENABLE_CLUSTER_TEST);
 
@@ -483,19 +553,210 @@ break_glyph_layouts:
     gui::breakGlyphLayouts(cur_info, getChatTextWidth(),
         font->getInverseShaping(), font->getScale());
     
-    // Add to full history (for scrolling)
-    const size_t start = m_server_info_full.size();
-    m_server_info_full.insert(m_server_info_full.end(), cur_info.begin(),
-        cur_info.end());
-    gui::GlyphLayout new_line = { 0 };
-    new_line.flags = gui::GLF_NEWLINE;
-    m_server_info_full.push_back(new_line);
-    indexChatLines(start);
-    if (m_chat_scrollbar)
-        m_chat_auto_scroll = isChatAtBottom();
+    return orig_str;
+}   // shapeChatParagraph
+#endif
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::reshapeMessages(const Paragraph& only)
+{
+#ifndef SERVER_ONLY
+    if (m_chat_messages.empty())
+        return;
+    std::vector<GlyphLayout> history;
+    history.reserve(m_server_info_full.size());
+    auto glyph = m_server_info_full.begin();
+    while (glyph != m_server_info_full.end())
+    {
+        const auto paragraph = glyph->orig_string;
+        auto found = m_chat_messages.find(paragraph);
+        if (!paragraph || found == m_chat_messages.end() || (only && paragraph != only))
+        {
+            history.push_back(std::move(*glyph++));
+            continue;
+        }
+        auto message = std::move(found->second);
+        m_chat_messages.erase(found);
+        core::stringw text = message.prefix + message.original;
+        if (message.show_translation)
+        {
+            auto prefix = message.prefix;
+            prefix.removeChars(L"\u200e\u200f");
+            text = core::stringw(L"\u2068") + prefix + L"\u2069" + message.translated;
+        }
+        if (m_translation_ready)
+            text += StringUtils::utf32ToWide(translation_suffix);
+        std::vector<GlyphLayout> replacement;
+        auto shaped = shapeChatParagraph(text, replacement);
+        if (message.show_translation)
+        {
+            for (auto& layout : replacement)
+                layout.flags &= ~gui::GLF_URL;
+        }
+        if (shaped)
+            m_chat_messages.emplace(shaped, std::move(message));
+        history.insert(history.end(), replacement.begin(), replacement.end());
+        do { ++glyph; } while (glyph != m_server_info_full.end() &&
+            (glyph->orig_string == paragraph || (glyph->flags & gui::GLF_BREAKTEXT_NEWLINE)));
+    }
+    m_server_info_full.swap(history);
+    m_chat_line_ends.clear();
+    indexChatLines(0);
     updateServerInfos();
 #endif
-}   // addMoreServerInfo
+}   // reshapeMessages
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::beginTranslationProbe()
+{
+    if (!ChatTranslationRequest::isConfigured())
+    {
+        if (!(UserConfigParams::m_chat_translation_url == ""))
+            Log::info("ChatTranslation", "Disabled: check internet permission, URL and API key configuration.");
+        return;
+    }
+    m_ui_target = ChatTranslationRequest::targetForLocale(translations->getCurrentLanguageTag());
+    m_translation_request = std::make_shared<ChatTranslationRequest>(
+        ChatTranslationRequest::PROBE, "Hello", m_ui_target);
+    m_translation_request->queue();
+}   // beginTranslationProbe
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::stopTranslation()
+{
+    if (m_translation_request)
+        m_translation_request->cancel();
+    m_translation_request.reset();
+    m_pending_paragraph.reset();
+    m_pending_draft = L"";
+    m_ui_target.clear();
+    m_reply_language.clear();
+    if (m_translation_ready)
+    {
+        m_translation_ready = false;
+        reshapeMessages();
+    }
+    updateTranslateButton();
+}   // stopTranslation
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::updateTranslation()
+{
+#ifndef SERVER_ONLY
+    if (!m_translation_request || !m_translation_request->isDone())
+        return;
+    auto request = std::move(m_translation_request);
+    core::stringw result;
+    std::string detected;
+    if (!request->readTranslation(&result, &detected))
+    {
+        Log::info("ChatTranslation", "%s failed for target '%s' (HTTP %ld); hiding translation controls.",
+            request->m_type == ChatTranslationRequest::PROBE ? "Probe" : "Translation",
+            request->m_type == ChatTranslationRequest::DRAFT ? m_reply_language.c_str() : m_ui_target.c_str(),
+            request->getHTTPStatus());
+        stopTranslation();
+        return;
+    }
+    switch (request->m_type)
+    {
+    case ChatTranslationRequest::PROBE:
+        Log::info("ChatTranslation", "Probe succeeded for target '%s'; enabling translation controls.",
+            m_ui_target.c_str());
+        m_translation_ready = true;
+        reshapeMessages();
+        break;
+    case ChatTranslationRequest::DRAFT:
+        if (!m_pending_draft.empty() && m_chat_box->getText() == m_pending_draft)
+            m_chat_box->setText(result);
+        m_pending_draft = L"";
+        break;
+    case ChatTranslationRequest::MESSAGE:
+        {
+            auto found = m_chat_messages.find(m_pending_paragraph);
+            if (found != m_chat_messages.end())
+            {
+                found->second.translated = result;
+                found->second.language = m_reply_language = detected;
+                found->second.show_translation = true;
+                reshapeMessages(m_pending_paragraph);
+            }
+            m_pending_paragraph.reset();
+        }
+        break;
+    }
+    updateTranslateButton();
+#endif
+}   // updateTranslation
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::translateMessage(const Paragraph& paragraph)
+{
+    if (!m_translation_ready || m_translation_request)
+        return;
+    auto found = m_chat_messages.find(paragraph);
+    if (found == m_chat_messages.end())
+        return;
+    auto& message = found->second;
+    if (!message.translated.empty())
+    {
+        message.show_translation = !message.show_translation;
+        if (message.show_translation)
+            m_reply_language = message.language;
+        reshapeMessages(paragraph);
+        updateTranslateButton();
+        return;
+    }
+    m_pending_paragraph = paragraph;
+    m_translation_request = std::make_shared<ChatTranslationRequest>(ChatTranslationRequest::MESSAGE,
+        StringUtils::wideToUtf8(message.original), m_ui_target);
+    m_translation_request->queue();
+    updateTranslateButton();
+}   // translateMessage
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::updateTranslateButton()
+{
+    const bool show = m_translation_ready;
+    const std::string width = show ? "10%" : "0";
+    const std::string swidth = show ? "1%" : "0";
+    if (m_translate_button->m_properties[PROP_WIDTH] != width)
+    {
+        m_translate_button->m_properties[PROP_WIDTH] = width;
+        Widget* tds = getWidget("translate-draft-spacer");
+        assert(tds != NULL);
+        tds->m_properties[PROP_WIDTH] = swidth;
+        calculateLayout();
+        m_chat_box->moveIrrlichtElement();
+        m_translate_button->moveIrrlichtElement();
+        tds->moveIrrlichtElement();
+        m_send_button->moveIrrlichtElement();
+        m_emoji_button->moveIrrlichtElement();
+    }
+    m_translate_button->setVisible(show);
+    m_translate_button->setActive(show && !m_reply_language.empty() && !m_translation_request);
+}   // updateTranslateButton
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::translateDraft()
+{
+    if (!m_translation_ready || m_translation_request || m_reply_language.empty())
+        return;
+    m_pending_draft = m_chat_box->getText();
+    if (m_pending_draft.empty())
+        return;
+    m_translation_request = std::make_shared<ChatTranslationRequest>(ChatTranslationRequest::DRAFT,
+        StringUtils::wideToUtf8(m_pending_draft), m_reply_language);
+    m_translation_request->queue();
+    updateTranslateButton();
+    m_chat_box->setFocusForPlayer(PLAYER_ID_GAME_MASTER);
+}   // translateDraft
+
+// ----------------------------------------------------------------------------
+void NetworkingLobby::onTextUpdated()
+{
+    if (!m_pending_draft.empty() && m_chat_box->getText() != m_pending_draft)
+        m_pending_draft = L"";
+}   // onTextUpdated
 
 // ----------------------------------------------------------------------------
 void NetworkingLobby::onResize()
@@ -646,6 +907,8 @@ void NetworkingLobby::onUpdate(float delta)
     m_addon_install = NULL;
     if (NetworkConfig::get()->isServer() || !STKHost::existHost())
         return;
+
+    updateTranslation();
 
     if (m_header->getText() != m_header_text)
     {
@@ -979,6 +1242,7 @@ void NetworkingLobby::updatePlayerPings()
 // ----------------------------------------------------------------------------
 bool NetworkingLobby::onEnterPressed(const irr::core::stringw& text)
 {
+    m_pending_draft = L"";
     if (auto cl = LobbyProtocol::get<ClientLobby>())
     {
         if (!text.empty())
@@ -1030,6 +1294,8 @@ void NetworkingLobby::eventCallback(Widget* widget, const std::string& name,
         m_chat_box->setText("");
         m_chat_box->setFocusForPlayer(PLAYER_ID_GAME_MASTER);
     }   // send chat message
+    else if (name == "translate-draft")
+        translateDraft();
     else if (name == m_emoji_button->m_properties[PROP_ID] &&
         !ScreenKeyboard::isActive())
     {
@@ -1092,6 +1358,7 @@ void NetworkingLobby::unloaded()
 // ----------------------------------------------------------------------------
 void NetworkingLobby::tearDown()
 {
+    stopTranslation();
     if (m_state == LS_ADD_PLAYERS)
     {
         UserConfigParams::m_enable_network_splitscreen = false;
@@ -1150,6 +1417,7 @@ bool NetworkingLobby::onEscapePressed()
     m_header_text_width = 0;
     
     // Reset chat scroll on disconnect
+    m_chat_messages.clear();
     m_server_info_full.clear();
     m_chat_line_ends.clear();
     m_chat_scroll_pos = 0;
@@ -1267,6 +1535,8 @@ void NetworkingLobby::finishAddingPlayers()
         m_emoji_button->setVisible(true);
         m_emoji_button->setActive(false);
     }
+    if (UserConfigParams::m_lobby_chat)
+        beginTranslationProbe();
 }   // finishAddingPlayers
 
 // ----------------------------------------------------------------------------
@@ -1302,6 +1572,18 @@ void NetworkingLobby::setStartingTimerTo(float t)
 // ----------------------------------------------------------------------------
 void NetworkingLobby::setJoinedServer(std::shared_ptr<Server> server)
 {
+    m_chat_messages.clear();
+    m_reply_language.clear();
+    if (m_translation_request && (m_translation_request->m_type == ChatTranslationRequest::MESSAGE ||
+        m_translation_request->m_type == ChatTranslationRequest::DRAFT))
+    {
+        m_translation_request->cancel();
+        m_translation_request.reset();
+        m_pending_paragraph.reset();
+        m_pending_draft = L"";
+    }
+    if (m_chat_text)
+        updateTranslateButton();
     m_joined_server = server;
     m_chat_line_ends.clear();
     m_server_info_full.clear();
