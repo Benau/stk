@@ -87,6 +87,7 @@ namespace Online
         m_filename = "";
         m_parameters = "";
         m_result_code = 0;
+        m_http_status = 0;
         m_progress.store(0.0f);
         m_total_size.store(-1.0);
         m_disable_sending_log = false;
