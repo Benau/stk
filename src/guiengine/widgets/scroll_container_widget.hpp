@@ -17,6 +17,7 @@
 #ifndef HEADER_SCROLL_CONTAINER_WIDGET_HPP
 #define HEADER_SCROLL_CONTAINER_WIDGET_HPP
 
+#include "guiengine/event_handler.hpp"
 #include "guiengine/widget.hpp"
 
 #include <utility>
@@ -56,6 +57,7 @@ namespace GUIEngine
         int m_scroll;
         int m_content_height;
         Widget* m_last_focus;
+        bool m_mouse_active;
 
         irr::gui::IGUIElement* m_inner;
         irr::gui::IGUIScrollBar* m_scrollbar;
@@ -87,6 +89,15 @@ namespace GUIEngine
         /** Scrolls the minimum needed to fully show the direct child of this
          *  container that is, or contains, 'w'. */
         void scrollToWidget(Widget* w);
+
+        /** Called by EventHandler::navigate() with the widget that
+         *  findIDClosestWidget() chose ('id', or -1). It uses the layout
+         *  positions, which do not fit the scrolled items (they are below the
+         *  widgets under the container). Like in a list, up/down go through
+         *  the items, and leave the container after the first/last one.
+         *  Returns the ID of the widget to focus. */
+        static int adjustNavigation(NavigationDirection nav,
+                                    const Widget* from, int id);
 
         /** Called by the EventHandler before it dispatches a mouse event, so
          *  that a drag started on a child (button, label...) can scroll. */
