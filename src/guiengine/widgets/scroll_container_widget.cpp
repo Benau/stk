@@ -95,6 +95,8 @@ class ScrollContainerElement : public IGUIElement
     /** Scrolls by 'wheel' rows (positive is up). */
     void scrollByWheel(float wheel)
     {
+        if (m_widget == NULL)
+            return;
         m_wheel_rest += wheel * m_widget->getStep();
         const int pixels = (int)m_wheel_rest;
         m_wheel_rest -= pixels;
@@ -152,6 +154,25 @@ public:
     IGUIScrollBar* getScrollBar() const { return m_scrollbar; }
     ScrollContainerWidget* getWidget() const { return m_widget; }
 
+    /** Called when the widget is deleted. The element can outlive it (an
+     *  element that has the focus is kept alive by the environment even when
+     *  removed from its parent), so forget the widget, and stop being
+     *  reachable from the static list and the mouse capture. */
+    void detachWidget()
+    {
+        m_widget = NULL;
+        m_pressed = false;
+        m_tracking = false;
+        g_elements.erase(std::remove(g_elements.begin(), g_elements.end(),
+                                     this), g_elements.end());
+        if (EventHandler::get())
+            EventHandler::get()->releaseMouse(this);
+        // Release the focus so that the environment drops its reference
+        grab();
+        Environment->removeFocus(this);
+        drop();
+    }
+
     /** Called by the EventHandler for every mouse event *before* it is sent
      *  to the widgets. Most children (buttons, spinners, labels...) consume
      *  a press, so the container would never see the drag. Instead it watches
@@ -160,6 +181,8 @@ public:
      *  over it. Returns true if the event was used. */
     bool peekMouse(const SEvent& event)
     {
+        if (m_widget == NULL)
+            return false;
         m_widget->m_mouse_active = true;
         if (!isVisible() || !isEnabled() || m_pressed)
             return false;
@@ -234,7 +257,7 @@ public:
 
     virtual bool OnEvent(const SEvent& event)
     {
-        if (!isEnabled())
+        if (m_widget == NULL || !isEnabled())
             return IGUIElement::OnEvent(event);
 
         if (event.EventType == EET_GUI_EVENT)
@@ -330,6 +353,11 @@ ScrollContainerWidget::ScrollContainerWidget() : Widget(WTYPE_DIV)
 ScrollContainerWidget::~ScrollContainerWidget()
 {
     GUIEngine::needsUpdate.remove(this);
+    // (a copy: detaching modifies g_elements)
+    const std::vector<ScrollContainerElement*> elements = g_elements;
+    for (unsigned int i = 0; i < elements.size(); i++)
+        if (elements[i]->getWidget() == this)
+            elements[i]->detachWidget();
 }
 
 // ----------------------------------------------------------------------------
