@@ -516,6 +516,8 @@ void EventHandler::sendNavigationEvent(const NavigationDirection nav, const int 
 void EventHandler::navigate(const NavigationDirection nav, Widget* starting_widget, const int playerID)
 {
     int next_id = findIDClosestWidget(nav, playerID, starting_widget, false);
+    next_id = ScrollContainerWidget::adjustNavigation(nav, starting_widget,
+                                                      next_id);
 
     if (next_id != -1)
     {

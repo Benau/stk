@@ -18,7 +18,6 @@
 #include "guiengine/widgets/scroll_container_widget.hpp"
 
 #include "graphics/2dutils.hpp"
-#include "graphics/irr_driver.hpp"
 #include "guiengine/engine.hpp"
 #include "guiengine/event_handler.hpp"
 #include "guiengine/scroll_swipe.hpp"
@@ -30,7 +29,6 @@
 #include <IGUIElement.h>
 #include <IGUIEnvironment.h>
 #include <IGUIScrollBar.h>
-#include <ICursorControl.h>
 #include <IGUISkin.h>
 
 using namespace irr;
@@ -152,6 +150,7 @@ public:
     }
 
     IGUIScrollBar* getScrollBar() const { return m_scrollbar; }
+    ScrollContainerWidget* getWidget() const { return m_widget; }
 
     /** Called by the EventHandler for every mouse event *before* it is sent
      *  to the widgets. Most children (buttons, spinners, labels...) consume
@@ -161,6 +160,7 @@ public:
      *  over it. Returns true if the event was used. */
     bool peekMouse(const SEvent& event)
     {
+        m_widget->m_mouse_active = true;
         if (!isVisible() || !isEnabled() || m_pressed)
             return false;
         const position2d<s32> pos(event.MouseInput.X, event.MouseInput.Y);
@@ -321,6 +321,7 @@ ScrollContainerWidget::ScrollContainerWidget() : Widget(WTYPE_DIV)
     m_scroll = 0;
     m_content_height = 0;
     m_last_focus = NULL;
+    m_mouse_active = false;
     m_inner = NULL;
     m_scrollbar = NULL;
 }
@@ -524,25 +525,174 @@ void ScrollContainerWidget::scrollToWidget(Widget* w)
 }
 
 // ----------------------------------------------------------------------------
-/** Keyboard/gamepad navigation uses the layout coordinates, so it can move
- *  the focus to a child that is currently scrolled out: bring it in view. */
+int ScrollContainerWidget::adjustNavigation(NavigationDirection nav,
+                                            const Widget* from, int id)
+{
+    if (nav != NAV_UP && nav != NAV_DOWN)
+        return id;
+
+    const bool down = nav == NAV_DOWN;
+    const Widget* to = GUIEngine::getWidget(id);
+
+    for (ScrollContainerElement* e : g_elements)
+    {
+        const ScrollContainerWidget* c = e->getWidget();
+        const bool from_in = c->findChildContaining(from) != NULL;
+
+        if (!from_in && (to == NULL || c->findChildContaining(to) == NULL))
+            continue;
+
+        Widget* first = NULL;
+        Widget* last = NULL;
+        Widget* step = NULL;
+        Widget* above = NULL;
+        Widget* below = NULL;
+        int first_id = -1;
+        int last_id = -1;
+        int step_id = -1;
+        int above_id = -1;
+        int below_id = -1;
+
+        for (int i = 0; i < 1000; i++)
+        {
+            Widget* w = GUIEngine::getWidget(i);
+
+            if (w == NULL || w == from || !Widget::isFocusableId(i) ||
+                w->m_x < 0 || w->m_y < 0 || !w->isVisible() ||
+                !w->isActivated() || (c->m_parent &&
+                !c->m_parent->isMyChild(w->getIrrlichtElement())))
+                continue;
+
+            if (c->findChildContaining(w) != NULL)
+            {
+                if (!first || w->m_y < first->m_y)
+                {
+                    first = w;
+                    first_id = i;
+                }
+
+                if (!last || w->m_y > last->m_y)
+                {
+                    last = w;
+                    last_id = i;
+                }
+
+                if (down)
+                {
+                    if (w->m_y >= from->m_y + from->m_h &&
+                        (!step || w->m_y < step->m_y))
+                    {
+                        step = w;
+                        step_id = i;
+                    }
+                }
+                else
+                {
+                    if (w->m_y + w->m_h <= from->m_y &&
+                        (!step || w->m_y + w->m_h > step->m_y + step->m_h))
+                    {
+                        step = w;
+                        step_id = i;
+                    }
+                }
+            }
+            else if (w->m_y >= c->m_y + c->m_h)
+            {
+                if (!below || w->m_y < below->m_y)
+                {
+                    below = w;
+                    below_id = i;
+                }
+            }
+            else if (w->m_y + w->m_h <= c->m_y)
+            {
+                if (!above || w->m_y > above->m_y)
+                {
+                    above = w;
+                    above_id = i;
+                }
+            }
+        }
+
+        if (!from_in)
+        {
+            if (down)
+            {
+                if (first_id != -1)
+                    return first_id;
+            }
+            else
+            {
+                if (last_id != -1)
+                    return last_id;
+            }
+
+            return id;
+        }
+
+        if (step_id != -1)
+            return step_id;
+
+        if (down)
+        {
+            if (below_id != -1)
+                return below_id;
+            else if (above_id != -1)
+                return above_id;
+        }
+        else
+        {
+            if (above_id != -1)
+                return above_id;
+            else if (below_id != -1)
+                return below_id;
+        }
+
+        return id;
+    }
+
+    return id;
+}   // adjustNavigation
+
+// ----------------------------------------------------------------------------
 void ScrollContainerWidget::update(float delta)
 {
     Widget* focus = GUIEngine::getFocusForPlayer(PLAYER_ID_GAME_MASTER);
+    const bool mouse = m_mouse_active;
+    m_mouse_active = false;
+
     if (focus != m_last_focus)
     {
         m_last_focus = focus;
-        // The mouse also focuses what it hovers, which must not move the
-        // content under it (e.g. a half visible row while scrolling)
-        bool hovered = false;
-        if (focus != NULL && focus->getIrrlichtElement() != NULL &&
-            irr_driver->getDevice()->getCursorControl() != NULL)
+
+        if (focus != NULL && !mouse)
         {
-            hovered = focus->getIrrlichtElement()->isPointInside(
-                irr_driver->getDevice()->getCursorControl()->getPosition());
-        }
-        if (focus != NULL && !hovered)
+            bool is_first = findChildContaining(focus) != NULL;
+            bool is_last = is_first;
+
+            for (int i = 0; i < 1000; i++)
+            {
+                const Widget* w = GUIEngine::getWidget(i);
+
+                if (w == NULL || w == focus || !Widget::isFocusableId(i) ||
+                    w->m_x < 0 || w->m_y < 0 || !w->isVisible() ||
+                    !w->isActivated() || findChildContaining(w) == NULL)
+                    continue;
+
+                if (w->m_y < focus->m_y)
+                    is_first = false;
+
+                if (w->m_y > focus->m_y)
+                    is_last = false;
+            }
+
+            if (is_first)
+                setScrollPosition(0);
+            else if (is_last)
+                setScrollPosition(getMaxScrollPosition());
+
             scrollToWidget(focus);
+        }
     }
 }
 
