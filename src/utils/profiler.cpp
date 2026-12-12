@@ -17,6 +17,7 @@
 
 #include "profiler.hpp"
 
+#include "config/player_manager.hpp"
 #include "config/stk_config.hpp"
 #include "config/user_config.hpp"
 #include "graphics/glwrap.hpp"
@@ -674,6 +675,10 @@ void Profiler::startBenchmark()
 
     if (!result)
         Log::fatal("OptionsScreenVideo", "Can't open replay %s for benchmarking!", bench_file.c_str());
+
+    // Benchmark is not a story mode challenge, so make sure a previously
+    // selected one is not checked when the benchmark ends
+    PlayerManager::getCurrentPlayer()->setCurrentChallenge("");
 
     RaceManager::get()->setRaceGhostKarts(true);
     RaceManager::get()->setMinorMode(RaceManager::MINOR_MODE_TIME_TRIAL);
