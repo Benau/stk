@@ -503,6 +503,10 @@ bool ChallengeData::isChallengeFulfilled(bool check_best) const
 
     AbstractKart* kart = world->getPlayerKart(0);
 
+    // No player kart (e.g. benchmark or watching a replay with only ghost
+    // karts), so no challenge can be fulfilled
+    if (!kart) return false;
+
     if (kart->isEliminated()                                               ) return false;
     if (track_name != m_track_id                                           ) return false;
     if (((int)world->getNumKarts() < m_default_num_karts[d]) && !check_best) return false;
