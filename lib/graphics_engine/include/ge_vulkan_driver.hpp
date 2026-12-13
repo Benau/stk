@@ -36,6 +36,7 @@ namespace GE
     struct GEVulkanTargetGroup;
     class GEVulkanFBOTexture;
     class GEVulkanFinalChain;
+    class GEVulkanStereoComposer;
     class GEVulkanMeshCache;
     class GEVulkanRTScene;
     class GEVulkanScreenShot;
@@ -446,6 +447,10 @@ namespace GE
         /** The rectangle of the window where an eye is drawn (also with the
          *  squeezed mode: the gui is scaled to it), only for side by side. */
         bool getStereoGuiRect(int eye, core::rect<s32>* rect) const;
+        // --------------------------------------------------------------------
+        /** The place of the view of the whole screen of an eye in the render
+         *  target (without the render scale). */
+        core::rect<s32> getStereoEyeRect(int eye) const;
         size_t getSwapChainImagesCount() const
                                       { return m_vk->swap_chain_images.size(); }
         VkRenderPass getRenderPass() const         { return m_vk->render_pass; }
@@ -704,10 +709,6 @@ namespace GE
         // The images of the eyes of the anaglyph are above each other instead
         // of next to each other (the width of the target would be too big)
         bool m_anaglyph_stacked = false;
-        // The 2d images of the composition of the eyes are queued by beginScene
-        void queueStereoComposition();
-        // The place of the view of the whole screen of an eye in the target
-        core::rect<s32> getStereoEyeRect(int eye) const;
         void applyStereoLimits();
         core::rect<s32> m_clip;
         core::matrix4 m_pre_rotation_matrix;
@@ -745,6 +746,10 @@ namespace GE
         // Anti-aliasing (and the other stages after the rendering of the
         // FBOs), NULL if there is none, see GEVulkanFinalChain
         GEVulkanFinalChain* m_final_chain;
+        // Composes the views of the eyes to the swapchain image, NULL if the
+        // stereo output is off (made when the command buffer is built, it
+        // needs the render pass)
+        GEVulkanStereoComposer* m_stereo_composer;
         GEVulkanFBOTexture* m_rtt_texture;
         GEVulkanFBOTexture* m_prev_rtt_texture;
         GEVulkanFBOTexture* m_separate_rtt_texture;

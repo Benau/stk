@@ -20,6 +20,7 @@
 #include "ge_vulkan_hiz_depth.hpp"
 #include "ge_vulkan_mesh_cache.hpp"
 #include "ge_vulkan_rt_scene.hpp"
+#include "ge_vulkan_stereo_composer.hpp"
 #include "ge_vulkan_scene_manager.hpp"
 #include "ge_vulkan_screenshot.hpp"
 #include "ge_vulkan_target_group.hpp"
@@ -531,6 +532,7 @@ GEVulkanDriver::GEVulkanDriver(const SIrrlichtCreationParameters& params,
                 m_irrlicht_device(device),
                 m_depth_texture(NULL), m_skybox_renderer(NULL),
                 m_mesh_texture_descriptor(NULL), m_rt_scene(NULL), m_final_chain(NULL),
+                m_stereo_composer(NULL),
                 m_rtt_texture(NULL),
                 m_prev_rtt_texture(NULL), m_separate_rtt_texture(NULL),
                 m_billboard_quad(NULL), m_current_buffer_idx(0)
@@ -747,6 +749,8 @@ void GEVulkanDriver::destroyVulkan()
         m_rtt_texture->drop();
         m_rtt_texture = NULL;
     }
+    delete m_stereo_composer;
+    m_stereo_composer = NULL;
     delete m_final_chain;
     m_final_chain = NULL;
     if (m_white_texture)
@@ -2045,18 +2049,16 @@ bool GEVulkanDriver::beginScene(bool backBuffer, bool zBuffer, SColor color,
     PrimitivesDrawn = 0;
     m_frame_number++;
 
-    if (m_rtt_texture && !m_rtt_texture->useSwapChainOutput())
+    // The stereo output draws the views of the eyes with
+    // GEVulkanStereoComposer before the 2D renderer (see buildCommandBuffers)
+    if (m_rtt_texture && !m_rtt_texture->useSwapChainOutput() &&
+        m_stereo_active.m_mode == GSM_OFF)
     {
-        if (m_stereo_active.m_mode != GSM_OFF)
-            queueStereoComposition();
-        else
-        {
-            draw2DImage(m_rtt_texture,core::recti(0, 0,
-                ScreenSize.Width, ScreenSize.Height),
-                core::recti(0, 0,
-                m_rtt_texture->getSize().Width,
-                m_rtt_texture->getSize().Height));
-        }
+        draw2DImage(m_rtt_texture,core::recti(0, 0,
+            ScreenSize.Width, ScreenSize.Height),
+            core::recti(0, 0,
+            m_rtt_texture->getSize().Width,
+            m_rtt_texture->getSize().Height));
     }
     return true;
 }   // beginScene
@@ -2208,53 +2210,6 @@ void GEVulkanDriver::setScreenSizeOverride(const core::dimension2du& size)
     ScreenSize = screen;
     m_clip = getFullscreenClip();
 }   // setScreenSizeOverride
-
-// ----------------------------------------------------------------------------
-/** Queues the images of the eyes which are drawn before everything else
- *  (the gui) to the swapchain image. */
-void GEVulkanDriver::queueStereoComposition()
-{
-    const core::dimension2du target = getStereoTargetSize();
-    const core::dimension2du tex = m_rtt_texture->getSize();
-    if (target.Width == 0 || target.Height == 0)
-        return;
-    // From the target without the render scale to the texture
-    auto to_source = [&](const core::rect<s32>& r)
-    {
-        return core::rect<s32>(
-            (s32)((long long)r.UpperLeftCorner.X * tex.Width / target.Width),
-            (s32)((long long)r.UpperLeftCorner.Y * tex.Height / target.Height),
-            (s32)((long long)r.LowerRightCorner.X * tex.Width / target.Width),
-            (s32)((long long)r.LowerRightCorner.Y * tex.Height /
-            target.Height));
-    };
-    const core::rect<s32> window(0, 0, WindowSize.Width, WindowSize.Height);
-    for (int eye = 0; eye < 2; eye++)
-    {
-        const core::rect<s32> source = to_source(getStereoEyeRect(eye));
-        if (m_stereo_active.m_mode == GSM_ANAGLYPH)
-        {
-            // Every eye writes only its own channels: the first one (all
-            // channels but the ones of the other eye) replaces the image, the
-            // other one is added to it
-            const video::SColor color = m_stereo_active.m_green_magenta ?
-                (eye == 0 ? video::SColor(255, 0, 255, 0) :
-                video::SColor(255, 255, 0, 255)) :
-                (eye == 0 ? video::SColor(255, 255, 0, 0) :
-                video::SColor(255, 0, 255, 255));
-            GEVulkan2dRenderer::addCompositionImage(m_rtt_texture, window,
-                source, color, eye == 1/*additive*/, window);
-        }
-        else
-        {
-            const core::rect<s32>& dest = m_stereo_active.m_eye_rects[eye];
-            GEVulkan2dRenderer::addCompositionImage(m_rtt_texture, dest,
-                source, video::SColor(255, 255, 255, 255),
-                false/*additive*/, dest);
-        }
-    }
-    GEVulkan2dRenderer::endComposition();
-}   // queueStereoComposition
 
 // ----------------------------------------------------------------------------
 bool GEVulkanDriver::endScene()
@@ -3024,6 +2979,8 @@ void GEVulkanDriver::destroySwapChainRelated(bool handle_surface)
         m_rtt_texture->drop();
         m_rtt_texture = NULL;
     }
+    delete m_stereo_composer;
+    m_stereo_composer = NULL;
     delete m_final_chain;
     m_final_chain = NULL;
     for (VkFramebuffer& framebuffer : m_vk->swap_chain_framebuffers)
@@ -3345,7 +3302,34 @@ void GEVulkanDriver::buildCommandBuffers()
             VK_SUBPASS_CONTENTS_INLINE);
     }
 
-    GEVulkan2dRenderer::render();
+    if (m_stereo_active.m_mode != GSM_OFF && m_rtt_texture &&
+        !m_rtt_texture->useSwapChainOutput())
+    {
+        // The views of the eyes, the gui is drawn over them
+        if (!m_stereo_composer)
+            m_stereo_composer = new GEVulkanStereoComposer(this);
+        m_stereo_composer->render(getCurrentCommandBuffer(), m_rtt_texture);
+    }
+
+    // The gui, once for every eye (a rectangle of the window) with the side
+    // by side output, otherwise once for the whole screen
+    core::rect<s32> eye_rects[2];
+    if (getStereoGuiRect(0, &eye_rects[0]) &&
+        getStereoGuiRect(1, &eye_rects[1]))
+    {
+        for (unsigned eye = 0; eye < 2; eye++)
+        {
+            VkViewport eye_vp = {};
+            eye_vp.x = eye_rects[eye].UpperLeftCorner.X;
+            eye_vp.y = eye_rects[eye].UpperLeftCorner.Y;
+            eye_vp.width = eye_rects[eye].getWidth();
+            eye_vp.height = eye_rects[eye].getHeight();
+            GEVulkan2dRenderer::render(eye_vp, &eye_rects[eye]);
+        }
+    }
+    else
+        GEVulkan2dRenderer::render();
+    GEVulkan2dRenderer::clear();
 
     vkCmdEndRenderPass(getCurrentCommandBuffer());
     // The swapchain image is complete (in the present layout)
@@ -3582,6 +3566,9 @@ void GEVulkanDriver::reloadShaders()
     if (getGEConfig()->m_deferred_split != 0)
         destroySwapChainRelated(false/*handle_surface*/);
     GEVulkanShaderManager::loadAllShaders();
+    // Made again with the new shaders when the next frame is built
+    delete m_stereo_composer;
+    m_stereo_composer = NULL;
     if (m_rt_scene && GEVulkanFeatures::supportsRayQuery())
     {
         delete m_rt_scene;
