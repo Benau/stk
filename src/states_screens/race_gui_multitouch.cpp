@@ -27,6 +27,8 @@ using namespace irr;
 #include "graphics/2dutils.hpp"
 #include "graphics/irr_driver.hpp"
 #include "graphics/material.hpp"
+#include "graphics/vr_gyroscope.hpp"
+#include "graphics/vr_output.hpp"
 #include "guiengine/scalable_font.hpp"
 #include "input/device_manager.hpp"
 #include "input/multitouch_device.hpp"
@@ -109,12 +111,13 @@ void RaceGUIMultitouch::close()
     {
         m_device->clearButtons();
 
-        if (m_device->isAccelerometerActive())
+        if (m_device->isAccelerometerActive() && !VRGyroscope::isEnabled())
         {
             m_device->deactivateAccelerometer();
         }
 
-        if (m_device->isGyroscopeActive())
+        // The camera of VR glasses may still need it
+        if (m_device->isGyroscopeActive() && !VRGyroscope::isEnabled())
         {
             m_device->deactivateGyroscope();
         }
@@ -251,8 +254,13 @@ void RaceGUIMultitouch::createRaceGUI()
                             int(btn2_size), int(btn2_size));
     }
 
+    // In VR glasses only the pause button is shown, the bottom left corner is
+    // the only place where it doesn't cover the other parts of the HUD
+    const bool vr = VROutput::isEnabled();
     m_device->addButton(BUTTON_ESCAPE,
-                        int(margin_top), int(margin_small),
+                        vr ? int(margin_small + left_padding) : int(margin_top),
+                        vr ? int(h - margin_small - btn_small_size) :
+                             int(margin_small),
                         int(btn_small_size), int(btn_small_size));
     m_device->addButton(BUTTON_RESCUE,
                         int(margin_top + col_small_size), int(margin_small),
@@ -362,9 +370,16 @@ void RaceGUIMultitouch::draw(const AbstractKart* kart,
     if (m_device == NULL)
         return;
 
+    // The touch screen is behind the VR glasses, so only the pause button is
+    // there (to be able to get to the menu without a gamepad or a keyboard),
+    // the other buttons can't be used (they are still shown with anaglyph 3D)
+    const bool vr = VROutput::isEnabled();
+
     for (unsigned int i = 0; i < m_device->getButtonsCount(); i++)
     {
         MultitouchButton* button = m_device->getButton(i);
+        if (vr && button->type != MultitouchButtonType::BUTTON_ESCAPE)
+            continue;
 
         core::rect<s32> btn_pos(button->x, button->y, button->x + button->width,
                                 button->y + button->height);

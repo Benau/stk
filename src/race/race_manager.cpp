@@ -29,6 +29,8 @@
 #include "config/stk_config.hpp"
 #include "config/user_config.hpp"
 #include "graphics/irr_driver.hpp"
+#include "graphics/vr_gyroscope.hpp"
+#include "graphics/vr_output.hpp"
 #include "guiengine/engine.hpp"
 #include "guiengine/message_queue.hpp"
 #include "input/device_manager.hpp"
@@ -554,6 +556,8 @@ void RaceManager::startNextRace()
 #endif
     ProcessType type = STKProcess::getType();
     main_loop->renderGUI(0);
+    // The view of the VR glasses starts straight at every race
+    VRGyroscope::recenter();
     // Uncomment to debug audio leaks
     // sfx_manager->dump();
 
@@ -563,7 +567,11 @@ void RaceManager::startNextRace()
         device->getVideoDriver()->beginScene(true, true,
                                             video::SColor(255,100,101,140));
         GUIEngine::clearLoadingTips();
+        // With VR glasses it's drawn for both eyes
+        const bool vr = VROutput::beginGui();
         GUIEngine::renderLoading(true/*clearIcons*/, false/*launching*/, false/*update_tips*/);
+        if (vr)
+            VROutput::endGui();
         device->getVideoDriver()->endScene();
         GUIEngine::flushRenderLoading(false/*launching*/);
     }

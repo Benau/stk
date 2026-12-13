@@ -38,6 +38,8 @@ GEVulkanSceneManager::GEVulkanSceneManager(irr::video::IVideoDriver* driver,
 {
     m_current_group = NULL;
     m_current_entry = NULL;
+    m_has_animation_time = false;
+    m_animation_time = 0;
     m_static_scene.reset(new GEVulkanStaticSceneManager());
     resetDetectDeferred();
     // CSceneManager grabbed it
@@ -262,7 +264,7 @@ void GEVulkanSceneManager::drawAll(irr::u32 flags)
         if (!paused)
             m_current_entry = acquireEntry(vk);
     }
-    OnAnimate(os::Timer::getTime());
+    OnAnimate(m_has_animation_time ? m_animation_time : os::Timer::getTime());
     // Mobile STK will destroy swapchain when the main thread is paused
     if (paused)
         return;

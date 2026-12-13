@@ -733,9 +733,27 @@ void UserConfig::saveConfig()
     ss << "<?xml version=\"1.0\"?>\n";
     ss << "<stkconfig version=\"" << m_current_config_version
         << "\" >\n\n";
+    // The size of the screen of the game is the one of an eye with VR glasses,
+    // the size of the window is saved (the resolution is always the one of the
+    // window, see IrrDriver::handleWindowResize)
+    const int width = UserConfigParams::m_width;
+    const int height = UserConfigParams::m_height;
+    const int window_width = (int)UserConfigParams::m_vr_window_width;
+    const int window_height = (int)UserConfigParams::m_vr_window_height;
+    const bool vr_size = window_width > 0 && window_height > 0;
+    if (vr_size)
+    {
+        UserConfigParams::m_width = window_width;
+        UserConfigParams::m_height = window_height;
+    }
     for (unsigned i = 0; i < all_params.size(); i++)
     {
         all_params[i]->write(ss);
+    }
+    if (vr_size)
+    {
+        UserConfigParams::m_width = width;
+        UserConfigParams::m_height = height;
     }
     ss << "</stkconfig>\n";
 

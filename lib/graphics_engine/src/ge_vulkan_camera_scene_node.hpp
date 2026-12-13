@@ -44,14 +44,18 @@ private:
     // The values of setFinalPassUserData()
     GECameraUserData m_user_data;
 
-    // Projection * view of the last snapshot (the current frame, see
-    // m_history_frame) and of the frame before it
-    irr::core::matrix4 m_last_pvm, m_prev_pvm;
-
-    // The frame (GEVulkanDriver::getFrameNumber()) m_last_pvm is of
-    uint64_t m_history_frame;
-
-    bool m_has_history;
+    // The history of a view of the camera, the eyes of the stereo output are
+    // different views (every one has to be compared with itself)
+    struct History
+    {
+        // Projection * view of the last snapshot (the current frame, see
+        // m_frame) and of the frame before it
+        irr::core::matrix4 m_last_pvm, m_prev_pvm;
+        // The frame (GEVulkanDriver::getFrameNumber()) m_last_pvm is of
+        uint64_t m_frame = 0;
+        bool m_has_history = false;
+    };
+    History m_history[2];
 public:
     // ------------------------------------------------------------------------
     GEVulkanCameraSceneNode(irr::scene::ISceneNode* parent,
@@ -70,26 +74,29 @@ public:
     // ------------------------------------------------------------------------
     const GECameraUserData& getUserData() const         { return m_user_data; }
     // ------------------------------------------------------------------------
-    void resetHistory()                              { m_has_history = false; }
+    void resetHistory()
+                  { m_history[0].m_has_history = m_history[1].m_has_history = false; }
     // ------------------------------------------------------------------------
     // Called when the node is snapshotted with the projection view matrix of
     // it, returns the one of the previous frame. A previous frame which is not
     // the frame before (the camera was not drawn, or there was no previous
     // one) is the current matrix: no motion
-    irr::core::matrix4 advanceHistory(uint64_t frame,
+    // \param eye 0, or 1 for the second eye of the stereo output
+    irr::core::matrix4 advanceHistory(int eye, uint64_t frame,
                                       const irr::core::matrix4& pvm)
     {
-        if (!m_has_history)
-            m_prev_pvm = pvm;
-        else if (frame != m_history_frame)
+        History& h = m_history[eye == 0 ? 0 : 1];
+        if (!h.m_has_history)
+            h.m_prev_pvm = pvm;
+        else if (frame != h.m_frame)
         {
             // Same frame (more than one drawAll) keeps the previous matrix
-            m_prev_pvm = frame == m_history_frame + 1 ? m_last_pvm : pvm;
+            h.m_prev_pvm = frame == h.m_frame + 1 ? h.m_last_pvm : pvm;
         }
-        m_has_history = true;
-        m_history_frame = frame;
-        m_last_pvm = pvm;
-        return m_prev_pvm;
+        h.m_has_history = true;
+        h.m_frame = frame;
+        h.m_last_pvm = pvm;
+        return h.m_prev_pvm;
     }
     // ------------------------------------------------------------------------
     const irr::core::matrix4& getReverseZProjectionMatrix() const

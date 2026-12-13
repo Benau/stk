@@ -1480,6 +1480,12 @@ namespace video
 		virtual void convertColor(const void* sP, ECOLOR_FORMAT sF, s32 sN,
 				void* dP, ECOLOR_FORMAT dF) const =0;
 		virtual u32 getDefaultFramebuffer() const =0;
+
+		//! Makes the screen of the driver another size than the one of the window
+		/** For drawing more than one view in the window, each one with its
+		own size and proportions. The driver has the size of the window
+		again if it's 0. */
+		virtual void setScreenSizeOverride(const core::dimension2du& size) {}
 		virtual void enableScissorTest(const core::rect<s32>& r) {}
 		virtual void disableScissorTest() {}
 		virtual void pauseRendering() {}

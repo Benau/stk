@@ -19,7 +19,7 @@ GEVulkanCameraSceneNode::GEVulkanCameraSceneNode(irr::scene::ISceneNode* parent,
                                            const irr::core::vector3df& position,
                                              const irr::core::vector3df& lookat)
                        : CCameraSceneNode(parent, mgr, id, position, lookat),
-                         m_history_frame(0), m_has_history(false)
+                         m_history()
 {
     static_cast<GEVulkanSceneManager*>(SceneManager)->detectAutoDeferred();
 }   // GEVulkanCameraSceneNode
@@ -107,7 +107,7 @@ void GEVulkanCamera::update(GEVulkanCameraSceneNode* node)
 
     m_ubo_data.m_projection_view_matrix = mat;
     m_user_data = node->getUserData();
-    m_prev_pvm = node->advanceHistory(vk->getFrameNumber(), mat);
+    m_prev_pvm = node->advanceHistory(vk->getStereoEye(), vk->getFrameNumber(), mat);
 
     m_ubo_data.m_projection_view_matrix.getInverse(
         m_ubo_data.m_inverse_projection_view_matrix);

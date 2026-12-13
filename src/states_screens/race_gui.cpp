@@ -35,6 +35,7 @@ using namespace irr;
 #include "graphics/glwrap.hpp"
 #endif
 #include "graphics/irr_driver.hpp"
+#include "graphics/vr_output.hpp"
 #include "graphics/material.hpp"
 #include "graphics/material_manager.hpp"
 #include "guiengine/engine.hpp"
@@ -396,7 +397,10 @@ void RaceGUI::renderPlayerView(const Camera *camera, float dt)
     FontDrawer::startBatching();
     if (Camera::getActiveCamera()->getMode() != Camera::CM_SPECTATOR_TOP_VIEW)
     {
-        if (m_multitouch_gui == NULL || m_multitouch_gui->isSpectatorMode())
+        // The nitro and powerup buttons of the touch controls show this, but
+        // they are not shown in VR glasses (the touch screen can't be used)
+        if (m_multitouch_gui == NULL || m_multitouch_gui->isSpectatorMode() ||
+            VROutput::isEnabled())
         {
             drawPowerupIcons(kart, viewport, scaling);
             drawSpeedEnergyRank(kart, viewport, scaling, dt);

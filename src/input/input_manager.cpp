@@ -21,6 +21,7 @@
 #include "config/user_config.hpp"
 #include "graphics/camera/camera_fps.hpp"
 #include "graphics/irr_driver.hpp"
+#include "graphics/vr_gyroscope.hpp"
 #include "graphics/shader_based_renderer.hpp"
 #include "graphics/sp/sp_base.hpp"
 #include "guiengine/engine.hpp"
@@ -1247,21 +1248,48 @@ EventPropagation InputManager::input(const SEvent& event)
     {
         MultitouchDevice* device = m_device_manager->getMultitouchDevice();
 
-        if (device && device->isAccelerometerActive())
+        // In VR glasses the phone is on the head, it doesn't steer
+        if (VRGyroscope::onEvent(event))
+        {
+            // Nothing else to do
+        }
+        else if (device && device->isAccelerometerActive())
         {
             m_device_manager->updateMultitouchDevice();
+
+            // The values are in the axes of the device in its natural
+            // orientation, turn them to the axes of the screen
+            float x, y;
+            const SDL_DisplayOrientation o = SDL_GetDisplayOrientation(0);
+            if (o == SDL_ORIENTATION_LANDSCAPE ||
+                o == SDL_ORIENTATION_LANDSCAPE_FLIPPED)
+            {
+                x = (float)event.AccelerometerEvent.X;
+                y = (float)event.AccelerometerEvent.Y;
+            }
+            else
+            {
+                // For android multi-window mode vertically
+                x = -(float)event.AccelerometerEvent.Y;
+                y = -(float)event.AccelerometerEvent.X;
+            }
+            // Mobile STK specific
+            if (x < 0.0f)
+                x = -x;
+            if (o == SDL_ORIENTATION_LANDSCAPE_FLIPPED ||
+                o == SDL_ORIENTATION_PORTRAIT_FLIPPED)
+                y = -y;
 
             float factor = UserConfigParams::m_multitouch_tilt_factor;
             factor = std::max(factor, 0.1f);
             if (UserConfigParams::m_multitouch_controls == MULTITOUCH_CONTROLS_GYROSCOPE)
             {
-                device->updateOrientationFromAccelerometer((float)event.AccelerometerEvent.X,
-                                                           (float)event.AccelerometerEvent.Y);
+                device->updateOrientationFromAccelerometer(x, y);
                 device->updateAxisX(device->getOrientation() * ORIENTATION_MULTIPLIER / factor);
             }
             else
             {
-                device->updateAxisX(float(event.AccelerometerEvent.Y) / factor);
+                device->updateAxisX(y / factor);
             }
         }
     }
@@ -1269,7 +1297,15 @@ EventPropagation InputManager::input(const SEvent& event)
     {
         MultitouchDevice* device = m_device_manager->getMultitouchDevice();
 
-        if (device && device->isGyroscopeActive())
+        // In VR glasses the phone is on the head: the gyroscope turns the
+        // camera and doesn't steer
+        if (VRGyroscope::onEvent(event))
+        {
+            // Nothing else to do
+        }
+        else if (device && device->isGyroscopeActive() &&
+                 UserConfigParams::m_multitouch_controls ==
+                 MULTITOUCH_CONTROLS_GYROSCOPE)
         {
             m_device_manager->updateMultitouchDevice();
 

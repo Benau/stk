@@ -30,6 +30,8 @@ GEVulkanDriver* g_vk;
 
 VkPipelineLayout g_pipeline_layout = VK_NULL_HANDLE;
 VkPipeline g_graphics_pipeline = VK_NULL_HANDLE;
+// Adds the color to the image (the second eye of the anaglyph 3D)
+VkPipeline g_graphics_pipeline_additive = VK_NULL_HANDLE;
 
 GEVulkanTextureDescriptor* g_texture_descriptor = NULL;
 
@@ -50,6 +52,12 @@ struct Tri
 std::vector<irr::core::recti> g_tris_clip;
 std::vector<Tri> g_tris_queue;
 std::vector<uint16_t> g_tris_index_queue;
+// Per vertex, drawn with g_graphics_pipeline_additive
+std::vector<char> g_tris_additive;
+// The indices before it are the images of the eyes of the stereo output
+// (drawn once for the whole window), the others are the gui (drawn once for
+// every eye with the side by side output)
+size_t g_composition_index_end = 0;
 }   // GEVulkan2dRenderer
 
 // ============================================================================
@@ -77,7 +85,10 @@ void GEVulkan2dRenderer::destroy()
     delete g_texture_descriptor;
     g_texture_descriptor = NULL;
     vkDestroyPipeline(g_vk->getDevice(), g_graphics_pipeline, NULL);
+    vkDestroyPipeline(g_vk->getDevice(), g_graphics_pipeline_additive, NULL);
+    g_graphics_pipeline_additive = VK_NULL_HANDLE;
     vkDestroyPipelineLayout(g_vk->getDevice(), g_pipeline_layout, NULL);
+    g_composition_index_end = 0;
 }   // destroy
 
 // ----------------------------------------------------------------------------
@@ -97,6 +108,14 @@ void GEVulkan2dRenderer::createPipelineLayout()
 
 // ----------------------------------------------------------------------------
 void GEVulkan2dRenderer::createGraphicsPipeline()
+{
+    createGraphicsPipeline(false/*additive*/, &g_graphics_pipeline);
+    createGraphicsPipeline(true/*additive*/, &g_graphics_pipeline_additive);
+}   // createGraphicsPipeline
+
+// ----------------------------------------------------------------------------
+void GEVulkan2dRenderer::createGraphicsPipeline(bool additive,
+                                                VkPipeline* pipeline)
 {
     VkPipelineShaderStageCreateInfo vert_shader_stage_info = {};
     vert_shader_stage_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -203,6 +222,14 @@ void GEVulkan2dRenderer::createGraphicsPipeline()
     color_blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     color_blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     color_blend_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+    if (additive)
+    {
+        // The color of the shader is not multiplied by its alpha
+        color_blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        color_blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        color_blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        color_blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
 
     VkPipelineColorBlendStateCreateInfo color_blending = {};
     color_blending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
@@ -254,8 +281,7 @@ void GEVulkan2dRenderer::createGraphicsPipeline()
     pipeline_info.basePipelineHandle = VK_NULL_HANDLE;
 
     VkResult result = vkCreateGraphicsPipelines(g_vk->getDevice(),
-        g_vk->getPipelineCache(), 1, &pipeline_info, NULL,
-        &g_graphics_pipeline);
+        g_vk->getPipelineCache(), 1, &pipeline_info, NULL, pipeline);
 
     if (result != VK_SUCCESS)
         throw std::runtime_error("vkCreateGraphicsPipelines failed");
@@ -292,6 +318,9 @@ void GEVulkan2dRenderer::render()
     {
         g_vk->waitIdle();
         vkDestroyPipeline(g_vk->getDevice(), g_graphics_pipeline, NULL);
+        vkDestroyPipeline(g_vk->getDevice(), g_graphics_pipeline_additive,
+            NULL);
+        g_graphics_pipeline_additive = VK_NULL_HANDLE;
         vkDestroyPipelineLayout(g_vk->getDevice(), g_pipeline_layout, NULL);
         g_descriptor_set_layout = g_texture_descriptor->getDescriptorSetLayout();
         createPipelineLayout();
@@ -300,99 +329,166 @@ void GEVulkan2dRenderer::render()
 
     VkDeviceSize offsets[] = {0};
     VkBuffer buffer = VK_NULL_HANDLE;
-    unsigned idx = 0;
-    unsigned idx_count = 0;
-    int sampler_idx = 0;
-    core::recti clip;
     const VkDescriptorSet* descriptor_set =
         g_texture_descriptor->getDescriptorSet();
+    VkCommandBuffer cmd = g_vk->getCurrentCommandBuffer();
+    const bool at_once = GEVulkanFeatures::supportsBindTexturesAtOnce();
 
     buffer = g_tris_buffer->getCurrentBuffer();
     if (buffer == VK_NULL_HANDLE)
-        goto end;
+    {
+        clear();
+        return;
+    }
 
-    vkCmdBindPipeline(g_vk->getCurrentCommandBuffer(),
-        VK_PIPELINE_BIND_POINT_GRAPHICS, g_graphics_pipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+        g_graphics_pipeline);
+    bool bound_additive = false;
 
-    vkCmdBindVertexBuffers(g_vk->getCurrentCommandBuffer(), 0, 1,
-        &buffer, offsets);
+    vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, offsets);
 
-    vkCmdBindIndexBuffer(g_vk->getCurrentCommandBuffer(), buffer,
-        g_tris_queue.size() * sizeof(Tri), VK_INDEX_TYPE_UINT16);
+    vkCmdBindIndexBuffer(cmd, buffer, g_tris_queue.size() * sizeof(Tri),
+        VK_INDEX_TYPE_UINT16);
 
-    VkViewport vp;
+    if (at_once)
+    {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+            g_pipeline_layout, 0, 1, descriptor_set, 0, NULL);
+    }
+
+    // Draws the triangles of [begin, end) of the index queue in a viewport,
+    // eye_rect is not NULL if the screen of the game is drawn to a rectangle
+    // of the window (the side by side output), so the clip rectangles of the
+    // game are moved and scaled to it
+    auto draw_range = [&](size_t begin, size_t end, VkViewport vp,
+                          const core::recti* eye_rect)
+    {
+        if (begin >= end)
+            return;
+        vp.minDepth = 0;
+        vp.maxDepth = 1.0f;
+        g_vk->getRotatedViewport(&vp, false/*handle_rtt*/);
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+
+        const core::dimension2du& screen = g_vk->getCurrentRenderTargetSize();
+        auto make_scissor = [&](const core::recti& c)
+        {
+            VkRect2D scissor;
+            if (eye_rect && screen.Width > 0 && screen.Height > 0)
+            {
+                const long long ew = eye_rect->getWidth();
+                const long long eh = eye_rect->getHeight();
+                const int x0 = eye_rect->UpperLeftCorner.X +
+                    (int)(c.UpperLeftCorner.X * ew / (long long)screen.Width);
+                const int y0 = eye_rect->UpperLeftCorner.Y +
+                    (int)(c.UpperLeftCorner.Y * eh / (long long)screen.Height);
+                const int x1 = eye_rect->UpperLeftCorner.X +
+                    (int)(c.LowerRightCorner.X * ew / (long long)screen.Width);
+                const int y1 = eye_rect->UpperLeftCorner.Y +
+                    (int)(c.LowerRightCorner.Y * eh / (long long)screen.Height);
+                scissor.offset.x = std::max(0, x0);
+                scissor.offset.y = std::max(0, y0);
+                scissor.extent.width = (uint32_t)std::max(0, x1 - scissor.offset.x);
+                scissor.extent.height = (uint32_t)std::max(0, y1 - scissor.offset.y);
+            }
+            else
+            {
+                scissor.offset.x = c.UpperLeftCorner.X;
+                scissor.offset.y = c.UpperLeftCorner.Y;
+                scissor.extent.width = c.getWidth();
+                scissor.extent.height = c.getHeight();
+            }
+            g_vk->getRotatedRect2D(&scissor);
+            return scissor;
+        };
+
+        unsigned idx = (unsigned)begin;
+        unsigned idx_count = 0;
+        const Tri& first = g_tris_queue[g_tris_index_queue[begin]];
+        int sampler_idx = at_once ? g_tris_queue[0].sampler_idx :
+            first.sampler_idx;
+        core::recti clip = g_tris_clip[g_tris_index_queue[begin]];
+        char additive = g_tris_additive[g_tris_index_queue[begin]];
+
+        auto flush = [&]()
+        {
+            if (!at_once)
+            {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    g_pipeline_layout, 0, 1, &descriptor_set[sampler_idx], 0,
+                    NULL);
+            }
+            if ((additive != 0) != bound_additive)
+            {
+                bound_additive = additive != 0;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    bound_additive ? g_graphics_pipeline_additive :
+                    g_graphics_pipeline);
+            }
+            const VkRect2D scissor = make_scissor(clip);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdDrawIndexed(cmd, idx_count, 1, idx - idx_count, 0, 0);
+        };
+
+        for (; idx < end; idx += 3)
+        {
+            Tri& cur_tri = g_tris_queue[g_tris_index_queue[idx]];
+            int cur_sampler_idx = cur_tri.sampler_idx;
+            if (at_once)
+                cur_sampler_idx = g_tris_queue[0].sampler_idx;
+            const core::recti& cur_clip = g_tris_clip[g_tris_index_queue[idx]];
+            const char cur_additive = g_tris_additive[g_tris_index_queue[idx]];
+            if (cur_sampler_idx != sampler_idx || cur_clip != clip ||
+                cur_additive != additive)
+            {
+                flush();
+                sampler_idx = cur_sampler_idx;
+                clip = cur_clip;
+                additive = cur_additive;
+                idx_count = 3;
+            }
+            else
+            {
+                idx_count += 3;
+            }
+        }
+        flush();
+    };
+
+    const size_t total = g_tris_index_queue.size();
+    const size_t composition_end = std::min(g_composition_index_end, total);
+    if (composition_end > 0)
+    {
+        // The images of the eyes are for the whole window
+        VkViewport window_vp = {};
+        window_vp.width = (float)g_vk->getLogicalWindowSize().Width;
+        window_vp.height = (float)g_vk->getLogicalWindowSize().Height;
+        draw_range(0, composition_end, window_vp, NULL);
+    }
+
+    VkViewport vp = {};
     vp.x = g_vk->getViewPort().UpperLeftCorner.X;
     vp.y = g_vk->getViewPort().UpperLeftCorner.Y;
     vp.width = g_vk->getViewPort().getWidth();
     vp.height = g_vk->getViewPort().getHeight();
-    vp.minDepth = 0;
-    vp.maxDepth = 1.0f;
-    g_vk->getRotatedViewport(&vp, false/*handle_rtt*/);
-    vkCmdSetViewport(g_vk->getCurrentCommandBuffer(), 0, 1, &vp);
-
-    if (GEVulkanFeatures::supportsBindTexturesAtOnce())
+    core::recti eye_rects[2];
+    if (g_vk->getStereoGuiRect(0, &eye_rects[0]) &&
+        g_vk->getStereoGuiRect(1, &eye_rects[1]))
     {
-        vkCmdBindDescriptorSets(g_vk->getCurrentCommandBuffer(),
-            VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 0, 1,
-            descriptor_set, 0, NULL);
-    }
-
-    sampler_idx = g_tris_queue[0].sampler_idx;
-    clip = g_tris_clip[0];
-    for (; idx < g_tris_index_queue.size(); idx += 3)
-    {
-        Tri& cur_tri = g_tris_queue[g_tris_index_queue[idx]];
-        int cur_sampler_idx = cur_tri.sampler_idx;
-        if (GEVulkanFeatures::supportsBindTexturesAtOnce())
-            cur_sampler_idx = g_tris_queue[0].sampler_idx;
-        const core::recti& cur_clip = g_tris_clip[g_tris_index_queue[idx]];
-        if (cur_sampler_idx != sampler_idx || cur_clip != clip)
+        // The same gui in the image of every eye
+        for (unsigned eye = 0; eye < 2; eye++)
         {
-            if (!GEVulkanFeatures::supportsBindTexturesAtOnce())
-            {
-                vkCmdBindDescriptorSets(g_vk->getCurrentCommandBuffer(),
-                    VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 0, 1,
-                    &descriptor_set[sampler_idx], 0, NULL);
-            }
-
-            VkRect2D scissor;
-            scissor.offset.x = clip.UpperLeftCorner.X;
-            scissor.offset.y = clip.UpperLeftCorner.Y;
-            scissor.extent.width = clip.getWidth();
-            scissor.extent.height = clip.getHeight();
-            g_vk->getRotatedRect2D(&scissor);
-            vkCmdSetScissor(g_vk->getCurrentCommandBuffer(), 0, 1, &scissor);
-
-            vkCmdDrawIndexed(g_vk->getCurrentCommandBuffer(), idx_count, 1,
-                idx - idx_count, 0, 0);
-            sampler_idx = cur_sampler_idx;
-            clip = cur_clip;
-            idx_count = 3;
-        }
-        else
-        {
-            idx_count += 3;
+            VkViewport eye_vp = {};
+            eye_vp.x = eye_rects[eye].UpperLeftCorner.X;
+            eye_vp.y = eye_rects[eye].UpperLeftCorner.Y;
+            eye_vp.width = eye_rects[eye].getWidth();
+            eye_vp.height = eye_rects[eye].getHeight();
+            draw_range(composition_end, total, eye_vp, &eye_rects[eye]);
         }
     }
-    if (!GEVulkanFeatures::supportsBindTexturesAtOnce())
-    {
-        vkCmdBindDescriptorSets(g_vk->getCurrentCommandBuffer(),
-            VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline_layout, 0, 1,
-            &descriptor_set[sampler_idx], 0, NULL);
-    }
+    else
+        draw_range(composition_end, total, vp, NULL);
 
-    VkRect2D scissor;
-    scissor.offset.x = clip.UpperLeftCorner.X;
-    scissor.offset.y = clip.UpperLeftCorner.Y;
-    scissor.extent.width = clip.getWidth();
-    scissor.extent.height = clip.getHeight();
-    g_vk->getRotatedRect2D(&scissor);
-    vkCmdSetScissor(g_vk->getCurrentCommandBuffer(), 0, 1, &scissor);
-
-    vkCmdDrawIndexed(g_vk->getCurrentCommandBuffer(), idx_count, 1,
-        idx - idx_count, 0, 0);
-
-end:
     clear();
 }   // render
 
@@ -402,6 +498,8 @@ void GEVulkan2dRenderer::clear()
     g_tris_queue.clear();
     g_tris_index_queue.clear();
     g_tris_clip.clear();
+    g_tris_additive.clear();
+    g_composition_index_end = 0;
 }   // clear
 
 // ----------------------------------------------------------------------------
@@ -432,6 +530,7 @@ void GEVulkan2dRenderer::addVerticesIndices(irr::video::S3DVertex* vertices,
         t.sampler_idx = sampler_idx;
         g_tris_queue.push_back(t);
         g_tris_clip.push_back(g_vk->getCurrentClip());
+        g_tris_additive.push_back(0);
     }
     const core::recti& fclip = g_vk->getFullscreenClip();
     for (unsigned idx = 0; idx < indices_count * 3; idx += 3)
@@ -455,6 +554,71 @@ void GEVulkan2dRenderer::addVerticesIndices(irr::video::S3DVertex* vertices,
         }
     }
 }   // addVerticesIndices
+
+// ----------------------------------------------------------------------------
+void GEVulkan2dRenderer::addCompositionImage(const irr::video::ITexture* t,
+                                             const irr::core::recti& dest,
+                                             const irr::core::recti& source,
+                                             irr::video::SColor color,
+                                             bool additive,
+                                             const irr::core::recti& clip)
+{
+    uint16_t last_index = (uint16_t)g_tris_queue.size();
+    if (last_index + 4 > 65535 || !t)
+        return;
+    const core::dimension2du& window = g_vk->getLogicalWindowSize();
+    const core::dimension2du& ts = t->getSize();
+    if (window.Width == 0 || window.Height == 0 || ts.Width == 0 ||
+        ts.Height == 0)
+        return;
+    const int sampler_idx = *g_texture_descriptor->getTextureID(t);
+    // Upper left, upper right, lower right, lower left, like draw2DImage
+    const core::vector2df pos[4] =
+    {
+        core::vector2df((float)dest.UpperLeftCorner.X,
+            (float)dest.UpperLeftCorner.Y),
+        core::vector2df((float)dest.LowerRightCorner.X,
+            (float)dest.UpperLeftCorner.Y),
+        core::vector2df((float)dest.LowerRightCorner.X,
+            (float)dest.LowerRightCorner.Y),
+        core::vector2df((float)dest.UpperLeftCorner.X,
+            (float)dest.LowerRightCorner.Y)
+    };
+    const float u0 = (float)source.UpperLeftCorner.X / (float)ts.Width;
+    const float v0 = (float)source.UpperLeftCorner.Y / (float)ts.Height;
+    const float u1 = (float)source.LowerRightCorner.X / (float)ts.Width;
+    const float v1 = (float)source.LowerRightCorner.Y / (float)ts.Height;
+    const core::vector2df uv[4] =
+    {
+        core::vector2df(u0, v0), core::vector2df(u1, v0),
+        core::vector2df(u1, v1), core::vector2df(u0, v1)
+    };
+    for (unsigned i = 0; i < 4; i++)
+    {
+        Tri tri;
+        tri.pos = core::vector2df(pos[i].X / window.Width,
+            pos[i].Y / window.Height) * 2.0f;
+        tri.pos -= 1.0f;
+        core::vector3df position = core::vector3df(tri.pos.X, tri.pos.Y, 0);
+        g_vk->getPreRotationMatrix().transformVect(position);
+        tri.pos = core::vector2df(position.X, position.Y);
+        tri.color = color;
+        tri.uv = uv[i];
+        tri.sampler_idx = sampler_idx;
+        g_tris_queue.push_back(tri);
+        g_tris_clip.push_back(clip);
+        g_tris_additive.push_back(additive ? 1 : 0);
+    }
+    static const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
+    for (unsigned i = 0; i < 6; i++)
+        g_tris_index_queue.push_back(last_index + indices[i]);
+}   // addCompositionImage
+
+// ----------------------------------------------------------------------------
+void GEVulkan2dRenderer::endComposition()
+{
+    g_composition_index_end = g_tris_index_queue.size();
+}   // endComposition
 
 // ----------------------------------------------------------------------------
 void GEVulkan2dRenderer::updateTextureDescriptor()

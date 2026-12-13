@@ -679,6 +679,7 @@ namespace GUIEngine
 #include "graphics/2dutils.hpp"
 #endif
 #include "graphics/irr_driver.hpp"
+#include "graphics/vr_output.hpp"
 #include "guiengine/event_handler.hpp"
 #include "guiengine/modaldialog.hpp"
 #include "guiengine/message_queue.hpp"
@@ -1636,7 +1637,11 @@ namespace GUIEngine
 
             g_device->getVideoDriver()
                     ->beginScene(true, true, video::SColor(255,100,101,140));
+            // With VR glasses it's drawn for both eyes
+            const bool vr = VROutput::beginGui();
             renderLoading(false, true, false);
+            if (vr)
+                VROutput::endGui();
             g_device->getVideoDriver()->endScene();
             GUIEngine::flushRenderLoading(true/*launching*/);
         }

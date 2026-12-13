@@ -86,7 +86,7 @@ IImageWriter* createImageWriterPPM();
 //! constructor
 CNullDriver::CNullDriver(io::IFileSystem* io, const core::dimension2d<u32>& screenSize)
 : FileSystem(io), MeshManipulator(0), ViewPort(0,0,0,0), ScreenSize(screenSize),
-	PrimitivesDrawn(0), MinVertexCountForVBO(500), TextureCreationFlags(0),
+	WindowSize(screenSize), PrimitivesDrawn(0), MinVertexCountForVBO(500), TextureCreationFlags(0),
 	OverrideMaterial2DEnabled(false), AllowZWriteOnTransparent(false)
 {
 	#ifdef _DEBUG
@@ -1760,12 +1760,27 @@ u32 CNullDriver::getOcclusionQueryResult(scene::ISceneNode* node) const
 //! the window was resized.
 void CNullDriver::OnResize(const core::dimension2d<u32>& size)
 {
+	WindowSize = size;
+	const core::dimension2d<u32>& screen_size =
+		(ScreenSizeOverride.Width > 0 && ScreenSizeOverride.Height > 0) ?
+		ScreenSizeOverride : size;
+
 	if (ViewPort.getWidth() == (s32)ScreenSize.Width &&
 		ViewPort.getHeight() == (s32)ScreenSize.Height)
 		ViewPort = core::rect<s32>(core::position2d<s32>(0,0),
-									core::dimension2di(size));
+									core::dimension2di(screen_size));
 
-	ScreenSize = size;
+	ScreenSize = screen_size;
+}
+
+
+void CNullDriver::setScreenSizeOverride(const core::dimension2du& size)
+{
+	if (size == ScreenSizeOverride)
+		return;
+	ScreenSizeOverride = size;
+	// The drivers with a window ask the window for its size again
+	OnResize(WindowSize);
 }
 
 

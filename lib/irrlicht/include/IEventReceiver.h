@@ -437,6 +437,9 @@ struct SEvent
         
         // Z acceleration.
 		f64 Z;
+
+        // Time of the measurement in microseconds, 0 if it's not known
+        u64 Timestamp;
 	};
     
     //! Any kind of gyroscope event.
@@ -451,6 +454,9 @@ struct SEvent
         
         // Z rotation.
 		f64 Z;
+
+        // Time of the measurement in microseconds, 0 if it's not known
+        u64 Timestamp;
 	};
     
     //! Any kind of device motion event.

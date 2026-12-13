@@ -25,7 +25,9 @@
 #include "graphics/lighting_passes.hpp"
 #include "graphics/shadow_matrices.hpp"
 #include "utils/cpp2011.hpp"
+#include "utils/constants.hpp"
 #include <map>
+#include <matrix4.h>
 #include <string>
 
 class AbstractGeometryPasses;
@@ -57,6 +59,10 @@ private:
     ShadowMatrices              m_shadow_matrices;
     std::unique_ptr<PostProcessing> m_post_processing;
 
+    /** Previous projection view matrix of each eye of each camera in anaglyph
+     *  mode, so the motion blur doesn't see the eye separation as motion. */
+    irr::core::matrix4          m_anaglyph_prev_pv[MAX_PLAYER_COUNT][2];
+
     void prepareForwardRenderer();
 
     void uploadLightingData() const;
@@ -81,7 +87,10 @@ private:
                      float dt, bool hasShadows, bool forceRTT);
 
     void debugPhysics();
-    void renderPostProcessing(Camera * const camera, bool first_cam, float dt);
+    void renderPostProcessing(Camera * const camera, bool first_cam, float dt,
+                              int anaglyph_eye = -1);
+
+    void renderFrame(float dt, bool is_loading, int vr_eye);
     void preloadShaderFiles();
     void renderShadows();
 

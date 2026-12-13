@@ -246,6 +246,9 @@ namespace video
 		//! get screen size
 		virtual const core::dimension2d<u32>& getScreenSize() const;
 
+		//! Makes the screen of the driver another size than the one of the window
+		virtual void setScreenSizeOverride(const core::dimension2du& size);
+
 		//! get render target size
 		virtual const core::dimension2d<u32>& getCurrentRenderTargetSize() const;
 
@@ -829,6 +832,10 @@ namespace video
 
 		core::rect<s32> ViewPort;
 		core::dimension2d<u32> ScreenSize;
+
+		//! The size of the window, and the size of the screen if it's another one
+		core::dimension2d<u32> WindowSize;
+		core::dimension2d<u32> ScreenSizeOverride;
 		core::matrix4 TransformationMatrix;
 
 		CFPSCounter FPSCounter;

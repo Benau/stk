@@ -31,6 +31,11 @@ private:
     GEVulkanTargetGroup* m_current_group;
 
     GEVulkanDrawEntry* m_current_entry;
+
+    // The time of the animations when it's not the current one, so all the
+    // drawAll of a frame (the eyes of the stereo output) show the same pose
+    bool m_has_animation_time;
+    irr::u32 m_animation_time;
     std::unique_ptr<GEVulkanStaticSceneManager> m_static_scene;
 
     // ------------------------------------------------------------------------
@@ -52,6 +57,19 @@ public:
                          irr::gui::IGUIEnvironment* gui_environment);
     // ------------------------------------------------------------------------
     ~GEVulkanSceneManager();
+    // ------------------------------------------------------------------------
+    /** Every drawAll animates the nodes with this time (milliseconds, same
+     *  clock as os::Timer::getTime()) until useCurrentAnimationTime(): an
+     *  animation moves by the time since the last animation of the node, so
+     *  with the current time the second view of a frame would be later than
+     *  the first one. */
+    void setAnimationTime(irr::u32 time_ms)
+    {
+        m_has_animation_time = true;
+        m_animation_time = time_ms;
+    }
+    // ------------------------------------------------------------------------
+    void useCurrentAnimationTime() { m_has_animation_time = false; }
     // ------------------------------------------------------------------------
     void splitStaticScene(bool gpu_draws);
     // ------------------------------------------------------------------------

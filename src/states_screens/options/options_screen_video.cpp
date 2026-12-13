@@ -28,6 +28,7 @@
 #include "graphics/sp/sp_texture_manager.hpp"
 #include "graphics/stk_tex_manager.hpp"
 #include "io/file_manager.hpp"
+#include "states_screens/dialogs/stereo_settings.hpp"
 #include "states_screens/dialogs/custom_video_settings.hpp"
 #include "states_screens/dialogs/ray_tracing_settings.hpp"
 #include "states_screens/dialogs/recommend_video_settings.hpp"
@@ -108,8 +109,10 @@ void OptionsScreenVideo::init()
     Screen::init();
     OptionsCommon::setTabStatus();
 
+    // The row is removed from the layout without Vulkan, there is no empty
+    // place left for it
     if (GE::getDriver()->getDriverType() != video::EDT_VULKAN)
-        getWidget("ray_tracing")->setVisible(false);
+        getWidget("ray_tracing_box")->setCollapsed(true, this);
     m_prev_adv_pipline = UserConfigParams::m_dynamic_lights;
     RibbonWidget* ribbon = getWidget<RibbonWidget>("options_choice");
     assert(ribbon != NULL);
@@ -486,6 +489,10 @@ void OptionsScreenVideo::eventCallback(Widget* widget, const std::string& name,
     else if(name == "ray_tracing")
     {
         new RayTracingSettingsDialog(0.6f, 0.8f);
+    }
+    else if(name == "stereo")
+    {
+        new StereoSettingsDialog(0.7f, 0.92f);
     }
     else if (name == "gfx_level")
     {
