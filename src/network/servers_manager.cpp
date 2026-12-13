@@ -18,6 +18,7 @@
 
 #include "network/servers_manager.hpp"
 
+#include "config/player_manager.hpp"
 #include "config/stk_config.hpp"
 #include "config/user_config.hpp"
 #include "io/xml_node.hpp"
@@ -172,7 +173,8 @@ std::shared_ptr<ServerList> ServersManager::getWANRefreshRequest() const
 
     auto server_list = std::make_shared<ServerList>();
     auto request = std::make_shared<WANRefreshRequest>(server_list);
-    request->setApiURL(Online::API::SERVER_PATH, "get-all");
+    PlayerManager::setUserDetails(request, "get-all",
+        Online::API::SERVER_PATH);
     Online::RequestManager::get()->addRequest(request);
     return server_list;
 }   // getWANRefreshRequest
