@@ -31,7 +31,7 @@ void main()
     vec3 normal = normalize(f_normal.xyz);
     if (u_deferred)
     {
-        o_color = vec4(diffuse_color, 0.4);
+        o_color = vec4(diffuse_color, sqrt(0.4));
         o_normal.xy = EncodeNormal(normal);
         o_normal.zw = vec2(0.0);
     }

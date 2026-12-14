@@ -28,7 +28,7 @@ void main()
     vec3 pbr = sampleMeshTexture2(f_material_id, f_uv).xyz;
     if (u_deferred)
     {
-        o_color = vec4(final_color, pbr.z);
+        o_color = vec4(final_color, sqrt(pbr.z));
         o_normal.xy = EncodeNormal(normal);
         o_normal.zw = pbr.xy;
     }
