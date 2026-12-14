@@ -42,12 +42,21 @@ GEVulkanDeferredFBO::GEVulkanDeferredFBO(GEVulkanDriver* vk,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
         VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
         VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-    for (unsigned i = GVDFT_COLOR; i <= GVDFT_NORMAL; i++)
-    {
-        m_attachments[i] = new GEVulkanAttachmentTexture(vk, size,
-            VK_FORMAT_B8G8R8A8_UNORM, attachment_usage,
-            VK_IMAGE_ASPECT_COLOR_BIT);
-    }
+    // Store linear albedo in an sRGB attachment so dark values keep precision
+    // in 8 bits per channel without RGBA16F. The alpha channel stays linear
+    // and stores sqrt(emissive) (decoded as a * a in readers) to preserve
+    // filtered emissive values below one UNORM8 step.
+    VkFormatFeatureFlags color_features = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    if (split)
+        color_features |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    VkFormat albedo_format = vk->findSupportedFormat(
+        { VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB,
+          VK_FORMAT_B8G8R8A8_UNORM },
+        VK_IMAGE_TILING_OPTIMAL, color_features);
+    m_attachments[GVDFT_COLOR] = new GEVulkanAttachmentTexture(vk, size,
+        albedo_format, attachment_usage, VK_IMAGE_ASPECT_COLOR_BIT);
+    m_attachments[GVDFT_NORMAL] = new GEVulkanAttachmentTexture(vk, size,
+        VK_FORMAT_B8G8R8A8_UNORM, attachment_usage, VK_IMAGE_ASPECT_COLOR_BIT);
     std::vector<VkFormat> hdr_formats =
     {
         VK_FORMAT_B10G11R11_UFLOAT_PACK32,
@@ -583,7 +592,7 @@ void GEVulkanDeferredFBO::createRTT()
     else
         attachment_desc[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     // Color / normal (mixed with pbr data) attachment
-    attachment_desc[2].format = VK_FORMAT_B8G8R8A8_UNORM;
+    attachment_desc[2].format = m_attachments[GVDFT_COLOR]->getInternalFormat();
     attachment_desc[2].samples = VK_SAMPLE_COUNT_1_BIT;
     attachment_desc[2].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     attachment_desc[2].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -592,6 +601,7 @@ void GEVulkanDeferredFBO::createRTT()
     attachment_desc[2].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     attachment_desc[2].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     attachment_desc[3] = attachment_desc[2];
+    attachment_desc[3].format = m_attachments[GVDFT_NORMAL]->getInternalFormat();
     // Output / swapchain attachment
     bool single_pass_swapchain =
         useSwapChainOutput() && !getAttachment<GVDFT_DISPLACE_COLOR>();

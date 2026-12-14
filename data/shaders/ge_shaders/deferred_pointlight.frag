@@ -31,8 +31,9 @@ void main()
         o_color = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
-    vec3 diffuse_color = GE_LOAD_GBUFFER(u_color).xyz;
-    vec3 pbr = vec3(GE_LOAD_GBUFFER(u_normal).zw, GE_LOAD_GBUFFER(u_color).w);
+    vec4 color = GE_LOAD_GBUFFER(u_color);
+    vec3 diffuse_color = color.xyz;
+    vec3 pbr = vec3(GE_LOAD_GBUFFER(u_normal).zw, color.w * color.w);
     vec3 world_normal = DecodeNormal(GE_LOAD_GBUFFER(u_normal).xy);
     vec3 xpos = getPosFromUVDepth(vec3(gl_FragCoord.xy, depth),
         u_camera.m_viewport, u_camera.m_inverse_projection_matrix);
