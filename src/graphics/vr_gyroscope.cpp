@@ -46,9 +46,13 @@ namespace
     // (towards the player) axes of the phone are now, written in the axes
     // they had at the last recenter(). The frame is right-handed.
     float g_head[3][3] = { {1, 0, 0}, {0, 1, 0}, {0, 0, 1} };
-    // The direction of the gravity (up) in the axes of the last recenter(),
-    // used to keep the horizon straight (the gyroscope alone drifts)
-    float g_gravity[3] = { 0, 1, 0 };
+    // The level frame: right, up (the gravity) and back of the player as
+    // columns, written in the axes of the last recenter(). Its forward is the
+    // direction of the view at recenter() without the part along the gravity,
+    // so only the yaw depends on the start. The gravity is also used to keep
+    // the horizon straight (the gyroscope alone drifts). It is not known
+    // until the first value of the accelerometer.
+    float g_level[3][3] = { {1, 0, 0}, {0, 1, 0}, {0, 0, 1} };
     bool g_has_gravity = false;
 
     uint64_t g_last_gyro_ts = 0, g_last_gyro_wall = 0;
@@ -66,6 +70,14 @@ namespace
     const float GRAVITY_GAIN = 0.5f;
     // The accelerometer is only used if the phone is not shaken (m/s^2)
     const float GRAVITY_MIN = 7.0f, GRAVITY_MAX = 12.5f;
+
+    // --------------------------------------------------------------------
+    void setIdentity(float m[3][3])
+    {
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+                m[r][c] = r == c ? 1.0f : 0.0f;
+    }   // setIdentity
 
     // --------------------------------------------------------------------
     void orthonormalize()
@@ -87,9 +99,7 @@ namespace
             len = std::sqrt(len);
             if (len < 0.0001f)
             {
-                for (int r = 0; r < 3; r++)
-                    for (int k = 0; k < 3; k++)
-                        g_head[r][k] = r == k ? 1.0f : 0.0f;
+                setIdentity(g_head);
                 return;
             }
             for (int r = 0; r < 3; r++)
@@ -124,6 +134,37 @@ namespace
         std::copy(&res[0][0], &res[0][0] + 9, &g_head[0][0]);
         orthonormalize();
     }   // rotateBy
+
+    // --------------------------------------------------------------------
+    /** Sets the level frame from the direction of the gravity (up). */
+    void updateLevelFrame(const float* u)
+    {
+        // The view at recenter() is (0, 0, -1), without the part along the
+        // gravity. When it's (almost) the gravity, because the phone points
+        // up or down, any direction perpendicular to it will do.
+        float f[3] = { 0.0f, 0.0f, -1.0f };
+        const float dot = f[2] * u[2];
+        for (int i = 0; i < 3; i++)
+            f[i] -= dot * u[i];
+        float len = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        if (len < 0.2f)
+        {
+            // up x (1, 0, 0)
+            f[0] = 0.0f; f[1] = u[2]; f[2] = -u[1];
+            len = std::sqrt(f[1] * f[1] + f[2] * f[2]);
+        }
+        // right = up x back
+        const float b[3] = { -f[0] / len, -f[1] / len, -f[2] / len };
+        const float r[3] = { u[1] * b[2] - u[2] * b[1],
+                             u[2] * b[0] - u[0] * b[2],
+                             u[0] * b[1] - u[1] * b[0] };
+        for (int i = 0; i < 3; i++)
+        {
+            g_level[i][0] = r[i];
+            g_level[i][1] = u[i];
+            g_level[i][2] = b[i];
+        }
+    }   // updateLevelFrame
 
     // --------------------------------------------------------------------
     /** Seconds since the previous measurement of a sensor. Many events can
@@ -214,7 +255,9 @@ namespace
 bool isAvailable()
 {
     irr::IrrlichtDevice* device = irr_driver ? irr_driver->getDevice() : NULL;
-    return device != NULL && device->isGyroscopeAvailable();
+    // The accelerometer keeps the horizon of the gyroscope straight
+    return device != NULL && device->isGyroscopeAvailable() &&
+           device->isAccelerometerAvailable();
 }   // isAvailable
 
 // ----------------------------------------------------------------------------
@@ -234,9 +277,7 @@ void update()
     {
         if (!device->isGyroscopeActive())
             device->activateGyroscope(1.0f / 60);
-        // Not needed to turn the camera, but without it the horizon drifts
-        if (device->isAccelerometerAvailable() &&
-            !device->isAccelerometerActive())
+        if (!device->isAccelerometerActive())
             device->activateAccelerometer(1.0f / 60);
         updateActive();
     }
@@ -248,9 +289,8 @@ void update()
 // ----------------------------------------------------------------------------
 void recenter()
 {
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 3; c++)
-            g_head[r][c] = r == c ? 1.0f : 0.0f;
+    setIdentity(g_head);
+    setIdentity(g_level);
     g_has_gravity = false;
     g_last_gyro_ts = g_last_gyro_wall = 0;
     g_last_accel_ts = g_last_accel_wall = 0;
@@ -314,9 +354,11 @@ bool onEvent(const irr::SEvent& event)
     if (!g_has_gravity)
     {
         // The gravity in the axes of the last recenter()
+        float gravity[3];
         for (int i = 0; i < 3; i++)
-            g_gravity[i] = g_head[i][0] * m[0] + g_head[i][1] * m[1] +
-                           g_head[i][2] * m[2];
+            gravity[i] = g_head[i][0] * m[0] + g_head[i][1] * m[1] +
+                         g_head[i][2] * m[2];
+        updateLevelFrame(gravity);
         g_has_gravity = true;
         return true;
     }
@@ -326,8 +368,8 @@ bool onEvent(const irr::SEvent& event)
     // Where the gravity should be in the axes of the phone
     float p[3];
     for (int j = 0; j < 3; j++)
-        p[j] = g_head[0][j] * g_gravity[0] + g_head[1][j] * g_gravity[1] +
-               g_head[2][j] * g_gravity[2];
+        p[j] = g_head[0][j] * g_level[0][1] + g_head[1][j] * g_level[1][1] +
+               g_head[2][j] * g_level[2][1];
     // Turns the head so the expected gravity goes closer to the measured one
     // (it's perpendicular to the gravity, so it never changes the yaw)
     const float k = std::min(0.2f, GRAVITY_GAIN * dt);
@@ -349,11 +391,20 @@ void applyToView(irr::core::vector3df& forward, irr::core::vector3df& up)
     right.normalize();
     const irr::core::vector3df back = -forward;
 
+    // The head in the level frame (the pitch and the roll are the real ones,
+    // even if the phone was tilted when the race started)
+    float m[3][3];
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++)
+            m[r][c] = g_level[0][r] * g_head[0][c] +
+                      g_level[1][r] * g_head[1][c] +
+                      g_level[2][r] * g_head[2][c];
+
     // Where the view direction (-back) and the up of the phone are now
     const irr::core::vector3df new_forward =
-        -(right * g_head[0][2] + up * g_head[1][2] + back * g_head[2][2]);
+        -(right * m[0][2] + up * m[1][2] + back * m[2][2]);
     const irr::core::vector3df new_up =
-        right * g_head[0][1] + up * g_head[1][1] + back * g_head[2][1];
+        right * m[0][1] + up * m[1][1] + back * m[2][1];
     forward = new_forward;
     up = new_up;
     forward.normalize();
