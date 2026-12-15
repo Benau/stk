@@ -3,6 +3,7 @@
 
 #include "ge_vulkan_texture.hpp"
 
+#include <cfloat>
 #include <memory>
 #include <vector>
 
@@ -32,6 +33,7 @@ enum GEVulkanShadowCameraCascade : unsigned
     GVSCC_NEAR = 0,
     GVSCC_MIDDLE,
     GVSCC_FAR,
+    GVSCC_DISTANT,
     GVSCC_COUNT
 };
 
@@ -62,16 +64,21 @@ protected:
     // The nodes of the static scene which the draw calls without static draws
     // (but the camera has them) need, same levels of detail as the camera
     void collectStaticNodes(std::vector<irr::scene::ISceneNode*>& nodes) const;
+public:
     // ------------------------------------------------------------------------
-    static const float getSplitNear(GEVulkanShadowCameraCascade cascade)
+    // The view space depth range of a cascade, the ranges overlap so the
+    // shader can blend the cascades (see SUN_BLEND_RANGES in
+    // GEVulkanShaderManager, the last cascade ends at the far of the camera)
+    static float getSplitNear(GEVulkanShadowCameraCascade cascade)
     {
-        const float cascade_near[GVSCC_COUNT] = { 1.0f, 9.0f, 40.0f };
+        const float cascade_near[GVSCC_COUNT] = { 1.0f, 9.0f, 40.0f, 200.0f };
         return cascade_near[cascade];
     }
     // ------------------------------------------------------------------------
-    static const float getSplitFar(GEVulkanShadowCameraCascade cascade)
+    static float getSplitFar(GEVulkanShadowCameraCascade cascade)
     {
-        const float cascade_far[GVSCC_COUNT] = { 10.0f, 45.0f, 150.0f };
+        const float cascade_far[GVSCC_COUNT] =
+            { 10.0f, 45.0f, 210.0f, FLT_MAX };
         return cascade_far[cascade];
     }
 public:

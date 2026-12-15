@@ -13,7 +13,6 @@ class GEVulkanOmniShadowDrawCall : public GEVulkanShadowDrawCall
 private:
     const unsigned m_layer_id;
 
-    bool m_render_state;
     // ------------------------------------------------------------------------
     virtual bool skip(irr::scene::ISceneNode* node) const     { return false; }
     // ------------------------------------------------------------------------
@@ -38,19 +37,9 @@ public:
     // ------------------------------------------------------------------------
     GEVulkanOmniShadowDrawCall(GEVulkanShadowFBO* sfbo, unsigned layer_id)
     : GEVulkanShadowDrawCall(sfbo, GVSCC_NEAR),
-      m_layer_id(layer_id), m_render_state(true)
+      m_layer_id(layer_id)
     {
     }
-    // ------------------------------------------------------------------------
-    virtual void prepareShadow(unsigned layer)
-    {
-        GEVulkanShadowDrawCall::prepareShadow(layer);
-        m_render_state = true;
-    }
-    // ------------------------------------------------------------------------
-    virtual void setRenderState(bool state)         { m_render_state = state; }
-    // ------------------------------------------------------------------------
-    virtual bool getRenderState() const              { return m_render_state; }
 
 };   // GEVulkanOmniShadowDrawCall
 
