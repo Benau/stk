@@ -8,6 +8,7 @@
 #include "ge_vulkan_light_handler.hpp"
 #include "ge_vulkan_omni_shadow_fbo.hpp"
 
+#include <iomanip>
 #include <algorithm>
 #include <array>
 #include <map>
@@ -99,6 +100,22 @@ void updatePredefines()
     oss << "#define MAX_RENDERING_LIGHT " << GEVulkanLightHandler::getMaxRenderingLights() << "\n";
     oss << "#define OMNI_FACES_PER_LIGHT " << OMNI_FACES_PER_LIGHT << "\n";
     oss << "#define OMNI_LIGHTS_PER_BUCKET " << OMNI_LIGHTS_PER_BUCKET << "\n";
+    oss << "#define SUN_CASCADES " << GVSCC_COUNT << "\n";
+    // Where the shader blends a cascade with the next one: (near of the next,
+    // far of the cascade)
+    oss << "#define SUN_BLEND_RANGES ";
+    oss << std::fixed << std::setprecision(1);
+    for (unsigned i = 1; i < GVSCC_COUNT; i++)
+    {
+        oss << (i > 1 ? ", " : "") << "vec2(" <<
+            GEVulkanShadowFBO::getSplitNear((GEVulkanShadowCameraCascade)i) <<
+            ", " <<
+            GEVulkanShadowFBO::getSplitFar((GEVulkanShadowCameraCascade)(i - 1)) <<
+            ")";
+    }
+    oss << "\n";
+    oss.unsetf(std::ios::floatfield);
+    oss << std::setprecision(6);
     if (GEVulkanFeatures::supportsBindTexturesAtOnce())
         oss << "#define BIND_TEXTURES_AT_ONCE\n";
     if (GEVulkanFeatures::supportsBindMeshTexturesAtOnce())
