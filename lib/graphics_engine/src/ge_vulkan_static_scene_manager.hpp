@@ -13,6 +13,7 @@ class GEVulkanLODNode;
 class GEVulkanDrawCall;
 class GEVulkanSceneManager;
 class GEVulkanStaticDrawSource;
+class GEVulkanStaticDrawBatches;
 class StaticSceneBranch;
 
 // ============================================================================
@@ -55,8 +56,9 @@ public:
     // ------------------------------------------------------------------------
     void release();
     // ------------------------------------------------------------------------
-    void registerNodes(GEVulkanSceneManager* manager,
-                       const irr::core::matrix4& camera_transform);
+    const GEVulkanStaticDrawBatches* registerNodes(
+                                                 GEVulkanSceneManager* manager,
+                                   const irr::core::matrix4& camera_transform);
     // ------------------------------------------------------------------------
     void collectShadowNodes(const irr::core::matrix4& camera_transform,
                             std::vector<Node*>& nodes) const;
