@@ -61,6 +61,8 @@ void GEOcclusionCulling::addOccluderMesh(
                             const std::vector<std::array<btVector3, 3> >& tris)
 {
     assert(m_triangle_mesh == NULL);
+    if (tris.empty())
+        return;
     m_triangle_mesh = new btTriangleMesh();
     for (auto& t : tris)
         m_triangle_mesh->addTriangle(t[0], t[1], t[2]);
