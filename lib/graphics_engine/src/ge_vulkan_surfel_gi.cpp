@@ -70,7 +70,11 @@ GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
                   m_pipelines(), m_frame(0), m_time(0), m_last_render(0),
                   m_rt_build_count(0), m_needs_reset(true), m_surfel_count(0),
                   m_cleared(false), m_prev_cameras(), m_prev_camera_count(0),
-                  m_history_index(0)
+                  m_history_index(0), m_profile_pools(), m_profile_written(),
+                  m_profile_buffer(VK_NULL_HANDLE),
+                  m_profile_memory(VK_NULL_HANDLE), m_profile_mapped(NULL),
+                  m_profile_ms(), m_profile_counters(), m_profile_samples(0),
+                  m_profile_failed(false)
 {
     for (Buffer& b : m_buffers)
     {
@@ -135,6 +139,7 @@ void GEVulkanSurfelGI::destroy()
     m_vk->waitIdle();
     VkDevice device = m_vk->getDevice();
     destroyPipelines();
+    destroyProfile();
     if (m_data_layout != VK_NULL_HANDLE)
         vkDestroyDescriptorSetLayout(device, m_data_layout, NULL);
     // The set is freed with its pool
@@ -201,6 +206,9 @@ void GEVulkanSurfelGI::createBuffers()
             usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
         }
+        // Their counts are copied by copyProfileCounters
+        if (i == BI_POOL || i == BI_TRACE_LIST || i == BI_MISS)
+            usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         if (!m_vk->createBuffer(sizes[i], usage, alloc_info,
             m_buffers[i].m_buffer, m_buffers[i].m_memory))
         {
@@ -344,6 +352,190 @@ bool GEVulkanSurfelGI::isFrameCache()
 {
     return getGEConfig()->m_ray_tracing.m_gi_frame_cache;
 }   // isFrameCache
+
+// ----------------------------------------------------------------------------
+bool GEVulkanSurfelGI::isProfile()
+{
+    return getGEConfig()->m_ray_tracing.m_gi_profile;
+}   // isProfile
+
+// ----------------------------------------------------------------------------
+bool GEVulkanSurfelGI::createProfile()
+{
+    if (!m_profile_pools.empty())
+        return true;
+    if (m_profile_failed)
+        return false;
+    m_profile_failed = true;
+    if (!m_vk->getPhysicalDeviceProperties().limits
+        .timestampComputeAndGraphics)
+    {
+        GE::logMessage(GLL_WARNING,
+            "GEVulkanSurfelGI profile: timestamps are not supported");
+        return false;
+    }
+    const unsigned slots = GEVulkanDriver::getMaxFrameInFlight() + 1;
+    VkQueryPoolCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    info.queryCount = PS_COUNT;
+    m_profile_pools.assign(slots, VK_NULL_HANDLE);
+    m_profile_written.assign(slots, false);
+    for (VkQueryPool& pool : m_profile_pools)
+    {
+        if (vkCreateQueryPool(m_vk->getDevice(), &info, NULL, &pool) !=
+            VK_SUCCESS)
+        {
+            destroyProfile();
+            return false;
+        }
+    }
+    VmaAllocationCreateInfo alloc_info = {};
+    alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+    alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+    alloc_info.preferredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    if (!m_vk->createBuffer(sizeof(uint32_t) * PC_COUNT * slots,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT, alloc_info, m_profile_buffer,
+        m_profile_memory) || vmaMapMemory(m_vk->getVmaAllocator(),
+        m_profile_memory, &m_profile_mapped) != VK_SUCCESS)
+    {
+        m_profile_mapped = NULL;
+        destroyProfile();
+        return false;
+    }
+    memset(m_profile_mapped, 0, sizeof(uint32_t) * PC_COUNT * slots);
+    m_profile_failed = false;
+    resetProfile();
+    return true;
+}   // createProfile
+
+// ----------------------------------------------------------------------------
+void GEVulkanSurfelGI::destroyProfile()
+{
+    for (VkQueryPool& pool : m_profile_pools)
+    {
+        if (pool != VK_NULL_HANDLE)
+            vkDestroyQueryPool(m_vk->getDevice(), pool, NULL);
+    }
+    m_profile_pools.clear();
+    m_profile_written.clear();
+    if (m_profile_mapped)
+        vmaUnmapMemory(m_vk->getVmaAllocator(), m_profile_memory);
+    if (m_profile_buffer != VK_NULL_HANDLE)
+    {
+        vmaDestroyBuffer(m_vk->getVmaAllocator(), m_profile_buffer,
+            m_profile_memory);
+    }
+    m_profile_mapped = NULL;
+    m_profile_buffer = VK_NULL_HANDLE;
+    m_profile_memory = VK_NULL_HANDLE;
+}   // destroyProfile
+
+// ----------------------------------------------------------------------------
+void GEVulkanSurfelGI::resetProfile()
+{
+    std::fill(m_profile_written.begin(), m_profile_written.end(), false);
+    memset(m_profile_ms, 0, sizeof(m_profile_ms));
+    memset(m_profile_counters, 0, sizeof(m_profile_counters));
+    m_profile_samples = 0;
+}   // resetProfile
+
+// ----------------------------------------------------------------------------
+void GEVulkanSurfelGI::writeStamp(VkCommandBuffer cmd, unsigned slot,
+                                  ProfileStamp stamp)
+{
+    // Bottom of pipe: it waits for the passes before it, which the barriers
+    // between them already do, so a pass is the time between 2 stamps
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        m_profile_pools[slot], stamp);
+}   // writeStamp
+
+// ----------------------------------------------------------------------------
+void GEVulkanSurfelGI::copyProfileCounters(VkCommandBuffer cmd, unsigned slot)
+{
+    VkMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+    const VkDeviceSize dst = sizeof(uint32_t) * PC_COUNT * slot;
+    // SurfelPool::m_free_count, SurfelTraceLists::m_count (after the 2
+    // indirect dispatches of 3 uints), SurfelMissList::m_count
+    VkBufferCopy copy = {};
+    copy.size = sizeof(uint32_t);
+    copy.dstOffset = dst + sizeof(uint32_t) * PC_FREE;
+    vkCmdCopyBuffer(cmd, m_buffers[BI_POOL].m_buffer, m_profile_buffer, 1,
+        &copy);
+    copy.size = sizeof(uint32_t) * TRACE_LIST_COUNT;
+    copy.srcOffset = sizeof(uint32_t) * 3 * TRACE_LIST_COUNT;
+    copy.dstOffset = dst + sizeof(uint32_t) * PC_YOUNG;
+    vkCmdCopyBuffer(cmd, m_buffers[BI_TRACE_LIST].m_buffer, m_profile_buffer,
+        1, &copy);
+    copy.size = sizeof(uint32_t);
+    copy.srcOffset = 0;
+    copy.dstOffset = dst + sizeof(uint32_t) * PC_MISS;
+    vkCmdCopyBuffer(cmd, m_buffers[BI_MISS].m_buffer, m_profile_buffer, 1,
+        &copy);
+    // Read by the host after the last stamp is available
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+}   // copyProfileCounters
+
+// ----------------------------------------------------------------------------
+void GEVulkanSurfelGI::readProfile(unsigned slot)
+{
+    if (!m_profile_written[slot])
+        return;
+    m_profile_written[slot] = false;
+    // Value and availability of every stamp
+    uint64_t result[PS_COUNT * 2] = {};
+    if (vkGetQueryPoolResults(m_vk->getDevice(), m_profile_pools[slot], 0,
+        PS_COUNT, sizeof(result), result, sizeof(uint64_t) * 2,
+        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) !=
+        VK_SUCCESS)
+        return;
+    const double to_ms = (double)m_vk->getPhysicalDeviceProperties().limits
+        .timestampPeriod * 1.0e-6;
+    double ms[PS_COUNT - 1];
+    for (unsigned i = 1; i < PS_COUNT; i++)
+    {
+        if (result[i * 2 + 1] == 0 || result[(i - 1) * 2 + 1] == 0 ||
+            result[i * 2] < result[(i - 1) * 2])
+            return;
+        ms[i - 1] = (double)(result[i * 2] - result[(i - 1) * 2]) * to_ms;
+    }
+    vmaInvalidateAllocation(m_vk->getVmaAllocator(), m_profile_memory,
+        sizeof(uint32_t) * PC_COUNT * slot, sizeof(uint32_t) * PC_COUNT);
+    const uint32_t* counts = (const uint32_t*)m_profile_mapped +
+        PC_COUNT * slot;
+    for (unsigned i = 0; i < PS_COUNT - 1; i++)
+        m_profile_ms[i] += ms[i];
+    // The free count is signed, see SurfelPool
+    m_profile_counters[PC_FREE] += (double)(int32_t)counts[PC_FREE];
+    for (unsigned i = PC_FREE + 1; i < PC_COUNT; i++)
+        m_profile_counters[i] += (double)counts[i];
+    if (++m_profile_samples < 120)
+        return;
+    const double n = (double)m_profile_samples;
+    const double total = (m_profile_ms[0] + m_profile_ms[1] +
+        m_profile_ms[2] + m_profile_ms[3]) / n;
+    GE::logMessage(GLL_INFO,
+        "GEVulkanSurfelGI gpu ms (mean of %u frames): clear %.3f update %.3f "
+        "trace %.3f apply+gather+spawn %.3f total %.3f | free surfels %.0f "
+        "of %u, traced young %.0f converged %.0f, misses %.0f (the last 3 "
+        "need the frame cache), frame cache %s", m_profile_samples,
+        m_profile_ms[0] / n, m_profile_ms[1] / n, m_profile_ms[2] / n,
+        m_profile_ms[3] / n, total, m_profile_counters[PC_FREE] / n,
+        m_surfel_count, m_profile_counters[PC_YOUNG] / n,
+        m_profile_counters[PC_CONVERGED] / n,
+        m_profile_counters[PC_MISS] / n, isFrameCache() ? "on" : "off");
+    memset(m_profile_ms, 0, sizeof(m_profile_ms));
+    memset(m_profile_counters, 0, sizeof(m_profile_counters));
+    m_profile_samples = 0;
+}   // readProfile
 
 // ----------------------------------------------------------------------------
 void GEVulkanSurfelGI::createPipelines()
@@ -514,6 +706,18 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     }
     m_cleared = false;
 
+    // Nothing is created or recorded while it's off
+    const bool profile = isProfile() && createProfile();
+    const unsigned slot = (unsigned)m_vk->getCurrentBufferIdx();
+    if (profile)
+    {
+        // The last frame which used this slot is finished
+        readProfile(slot);
+        vkCmdResetQueryPool(cmd, m_profile_pools[slot], 0, PS_COUNT);
+    }
+    else if (m_profile_samples != 0)
+        resetProfile();
+
     SurfelPushConstants pc = {};
     pc.m_frame = ++m_frame;
     // The time of the frame, at most a tenth of a second (a hitch, or the
@@ -597,6 +801,10 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
             NULL);
     }
 
+    // The g-buffer is finished, the surfels start
+    if (profile)
+        writeStamp(cmd, slot, PS_START);
+
     const unsigned buffer_idx = m_vk->getCurrentBufferIdx();
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipeline_layout, 0, 1, rt_scene->getDescriptorSet(buffer_idx), 0,
@@ -626,12 +834,16 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     vkCmdDispatch(cmd,
         groups64(std::max<uint32_t>(CELL_COUNT, pc.m_surfel_count)), 1, 1);
     computeToComputeBarrier(cmd, 0);
+    if (profile)
+        writeStamp(cmd, slot, PS_CLEAR);
 
     // 2. Recycle, resize and register in the cells (and the lists of the trace)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipelines[PI_UPDATE]);
     vkCmdDispatch(cmd, groups64(pc.m_surfel_count), 1, 1);
     computeToComputeBarrier(cmd, 0);
+    if (profile)
+        writeStamp(cmd, slot, PS_UPDATE);
 
     // 3. Rays of the surfels, with the frame cache the ones of the lists of
     // the update (their sizes are the indirect dispatches)
@@ -658,6 +870,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     else
         vkCmdDispatch(cmd, groups64(pc.m_surfel_count), 1, 1);
     computeToComputeBarrier(cmd, 0);
+    if (profile)
+        writeStamp(cmd, slot, PS_TRACE);
 
     // 4. Irradiance of the pixels and new surfels, per viewport
     const bool defer = (pc.m_cache & CACHE_DEFER) != 0;
@@ -705,6 +919,16 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
             m_pipelines[PI_SPAWN]);
         vkCmdDispatch(cmd, groups64(tiles_x * tiles_y), 1, 1);
         computeToComputeBarrier(cmd, 0);
+    }
+
+    if (profile)
+    {
+        writeStamp(cmd, slot, PS_APPLY);
+        // The counts of the last viewport, in the buffers until the next
+        // frame clears them
+        copyProfileCounters(cmd, slot);
+        writeStamp(cmd, slot, PS_END);
+        m_profile_written[slot] = true;
     }
 
     // The next frame reads the history written now, with the cameras of

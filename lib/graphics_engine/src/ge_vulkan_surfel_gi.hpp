@@ -239,6 +239,49 @@ private:
 
     // The history which the next frame reads (the index of m_sets)
     unsigned m_history_index;
+
+    // Points of the gpu time of a frame (GERayTracingConfig::m_gi_profile),
+    // a pass takes the time between its stamp and the one before
+    enum ProfileStamp : unsigned
+    {
+        PS_START = 0,
+        PS_CLEAR,
+        PS_UPDATE,
+        PS_TRACE,
+        // The apply, the gather and the spawn of all the viewports
+        PS_APPLY,
+        PS_END,
+        PS_COUNT
+    };
+
+    // The counts which are copied from the buffers to the host in a frame
+    enum ProfileCounter : unsigned
+    {
+        // Surfels in the stack of the free ones
+        PC_FREE = 0,
+        // Traced surfels of the lists of the frame cache
+        PC_YOUNG,
+        PC_CONVERGED,
+        // Pixels which the history of the last viewport couldn't reuse
+        PC_MISS,
+        PC_COUNT
+    };
+
+    // A query pool for every buffer index of the driver
+    std::vector<VkQueryPool> m_profile_pools;
+    // The slots of m_profile_pools which were recorded (so their results
+    // are read when their frame is finished)
+    std::vector<bool> m_profile_written;
+    // PC_COUNT counts of every buffer index, host visible
+    VkBuffer m_profile_buffer;
+    VmaAllocation m_profile_memory;
+    void* m_profile_mapped;
+    // The sums of the frames since the last log
+    double m_profile_ms[PS_COUNT - 1];
+    double m_profile_counters[PC_COUNT];
+    unsigned m_profile_samples;
+    // The pools or the buffer couldn't be created, it's not tried again
+    bool m_profile_failed;
     // ------------------------------------------------------------------------
     void createBuffers();
     // ------------------------------------------------------------------------
@@ -262,6 +305,25 @@ private:
     // ------------------------------------------------------------------------
     // Black, and sampled by the lighting pass after it
     void clearOutput(VkCommandBuffer cmd);
+    // ------------------------------------------------------------------------
+    // GERayTracingConfig::m_gi_profile
+    static bool isProfile();
+    // ------------------------------------------------------------------------
+    // False if the timestamps are not supported or if it failed
+    bool createProfile();
+    // ------------------------------------------------------------------------
+    void destroyProfile();
+    // ------------------------------------------------------------------------
+    // The frame which used the slot is finished, adds its results to the sums
+    // and logs them every 120 frames
+    void readProfile(unsigned slot);
+    // ------------------------------------------------------------------------
+    void resetProfile();
+    // ------------------------------------------------------------------------
+    void writeStamp(VkCommandBuffer cmd, unsigned slot, ProfileStamp stamp);
+    // ------------------------------------------------------------------------
+    // Copies the counts of the buffers to the host, after the last pass
+    void copyProfileCounters(VkCommandBuffer cmd, unsigned slot);
     // ------------------------------------------------------------------------
     void destroy();
 public:

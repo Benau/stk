@@ -138,6 +138,13 @@ struct GERayTracingConfig
     // the surfels which converged trace fewer rays (see GEVulkanSurfelGI). It
     // can be changed at any time
     bool m_gi_frame_cache;
+    // Measures the global illumination on the gpu (GEVulkanSurfelGI): the time
+    // of every pass with timestamp queries, and the counts of the surfels, of
+    // the traced ones and of the misses of the frame cache, logged as one
+    // line every 120 frames. It only records commands (the image is the
+    // same) and it can be changed at any time, nothing is created or
+    // recorded while it's false
+    bool m_gi_profile;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -151,6 +158,7 @@ struct GERayTracingConfig
         m_shadow_scale = 1.0f;
         m_gi = false;
         m_gi_frame_cache = true;
+        m_gi_profile = false;
     }
 };
 enum GEShadowType : unsigned

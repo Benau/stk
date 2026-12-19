@@ -109,6 +109,7 @@ enum DebugMenuCommand
     DEBUG_GE_IBL,
     DEBUG_GE_GI,
     DEBUG_GE_GI_FRAME_CACHE,
+    DEBUG_GE_GI_PROFILE,
     DEBUG_GE_SR,
     DEBUG_GE_STOCHASTIC_REFLECTION,
     DEBUG_GE_DR,
@@ -447,6 +448,17 @@ bool handleContextMenuAction(s32 cmd_id)
         rt.m_gi_frame_cache = !rt.m_gi_frame_cache;
         Log::info("Debug", "GI frame cache %s",
             rt.m_gi_frame_cache ? "on" : "off");
+        break;
+    }
+#endif
+    case DEBUG_GE_GI_PROFILE:
+#ifndef SERVER_ONLY
+    {
+        // Read every frame like the frame cache, the gpu time of the passes
+        // of the global illumination is logged every 120 frames
+        GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
+        rt.m_gi_profile = !rt.m_gi_profile;
+        Log::info("Debug", "GI profile %s", rt.m_gi_profile ? "on" : "off");
         break;
     }
 #endif
@@ -1434,6 +1446,8 @@ bool onEvent(const SEvent &event)
             sub->addItem(L"Toggle GE global illumination", DEBUG_GE_GI);
             sub->addItem(L"Toggle GE GI frame cache",
                 DEBUG_GE_GI_FRAME_CACHE);
+            sub->addItem(L"Toggle GE GI profile (gpu time in the log)",
+                DEBUG_GE_GI_PROFILE);
             sub->addItem(L"Toggle GE Solid Reflection", DEBUG_GE_SR);
             sub->addItem(L"Toggle GE stochastic reflection",
                 DEBUG_GE_STOCHASTIC_REFLECTION);
