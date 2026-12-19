@@ -2,8 +2,8 @@
 // every surfel which its rays need and which survives between frames
 struct SurfaceLighting
 {
-    // The mean of the irradiance of the rays of the surfel, and the samples
-    // (steps of 1/60 s) in it. A new surfel starts with the light of its
+    // Mean irradiance and its weight in batches of SURFEL_RAYS accepted rays.
+    // A new surfel starts with the light of its
     // neighbors and of the probes, which counts as one trace at most
     vec4 local_irradiance;
     // The multi-scale mean estimator of the luminance of the rays (Frostbite
