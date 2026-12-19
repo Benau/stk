@@ -35,26 +35,6 @@ uint32_t groups8(int32_t size)
     return (uint32_t)(std::max(size, 0) + 7) / 8;
 }   // groups8
 
-// ----------------------------------------------------------------------------
-// Before a transfer write (fill or update) of a buffer which is written by
-// the transfer in every frame and used by the compute shaders. The barriers
-// after the last write only make it visible to the compute shaders (and the
-// indirect dispatches), so the write of the next frame, which is in another
-// command buffer, needs the last one to be available to the transfer too
-void transferBarrier(VkCommandBuffer cmd, bool indirect_read)
-{
-    VkMemoryBarrier barrier = {};
-    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
-        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    if (indirect_read)
-        barrier.srcAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
-}   // transferBarrier
-
 }   // anonymous namespace
 
 // ----------------------------------------------------------------------------
@@ -340,12 +320,6 @@ void GEVulkanSurfelGI::createPipeline(const char* shader, VkPipeline* pipeline,
 }   // createPipeline
 
 // ----------------------------------------------------------------------------
-bool GEVulkanSurfelGI::isFrameCache()
-{
-    return getGEConfig()->m_ray_tracing.m_gi_frame_cache;
-}   // isFrameCache
-
-// ----------------------------------------------------------------------------
 void GEVulkanSurfelGI::createPipelines()
 {
     if (m_data_layout == VK_NULL_HANDLE)
@@ -390,7 +364,6 @@ void GEVulkanSurfelGI::createPipelines()
     createPipeline("surfel_gi_trace.comp", &m_pipelines[PI_TRACE],
         constants.getInfo());
     createPipeline("surfel_gi_apply.comp", &m_pipelines[PI_APPLY]);
-    createPipeline("surfel_gi_gather.comp", &m_pipelines[PI_GATHER]);
     createPipeline("surfel_gi_spawn.comp", &m_pipelines[PI_SPAWN]);
 }   // createPipelines
 
@@ -427,38 +400,11 @@ void GEVulkanSurfelGI::clearOutput(VkCommandBuffer cmd)
 }   // clearOutput
 
 // ----------------------------------------------------------------------------
-void GEVulkanSurfelGI::clearMissList(VkCommandBuffer cmd)
-{
-    // The passes of the last viewport (or the last frame) read them, and the
-    // fills of the last frame have to be finished
-    transferBarrier(cmd, true);
-    // No pixel and no group of the dispatch (x), the dispatch has y and z of
-    // 1, and no spawn in the tiles
-    vkCmdFillBuffer(cmd, m_buffers[BI_MISS].m_buffer, 0,
-        2 * sizeof(uint32_t), 0);
-    vkCmdFillBuffer(cmd, m_buffers[BI_MISS].m_buffer, 2 * sizeof(uint32_t),
-        2 * sizeof(uint32_t), 1);
-    vkCmdFillBuffer(cmd, m_buffers[BI_TILE_SPAWN].m_buffer, 0, VK_WHOLE_SIZE,
-        0xFFFFFFFF);
-    VkMemoryBarrier barrier = {};
-    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
-        VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, NULL, 0,
-        NULL);
-}   // clearMissList
-
-// ----------------------------------------------------------------------------
 bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     const std::vector<std::pair<GEVulkanDrawCall*,
     GEVulkanCamera*> >& p)
 {
     GEVulkanRTScene* rt_scene = m_vk->getRTScene();
-    // The history is only written if this frame is traced
-    const unsigned prev_camera_count = m_prev_camera_count;
-    m_prev_camera_count = 0;
     std::vector<Viewport> viewports;
     std::vector<GEVulkanCamera*> cameras;
     for (auto& q : p)
@@ -553,29 +499,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         m_needs_reset = false;
         m_rt_build_count = rt_scene->getBuildCount();
     }
-    // The history has the irradiance of the surfels of the last frame, seen
-    // by the cameras of its viewports, which can be reused if they are the
-    // same viewports (so a pixel is in the same one) and the surfels were not
-    // cleared
-    const bool cache = isFrameCache();
     const unsigned viewport_count =
         std::min<unsigned>((unsigned)viewports.size(), MAX_CAMERAS);
-    if (cache)
-    {
-        pc.m_cache |= CACHE_FRAME;
-        if (pc.m_reset == 0 && prev_camera_count == viewport_count)
-            pc.m_cache |= CACHE_HISTORY | CACHE_DEFER;
-    }
-
-    // The cameras which the history was rendered with, after the apply of
-    // the last frame read them
-    if ((pc.m_cache & CACHE_HISTORY) != 0)
-    {
-        transferBarrier(cmd, false);
-        vkCmdUpdateBuffer(cmd, m_buffers[BI_PREV_CAMERA].m_buffer, 0,
-            sizeof(GEVulkanPrevCamera) * viewport_count, m_prev_cameras.data());
-    }
-
     // The depth and the normal of the g-buffer are written, the scene is
     // built, the cameras of the last frame are updated, and what the last
     // frame read or wrote has to be finished
@@ -633,34 +558,12 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     vkCmdDispatch(cmd, groups64(pc.m_surfel_count), 1, 1);
     computeToComputeBarrier(cmd, 0);
 
-    // 3. Rays of the surfels, with the frame cache the ones of the lists of
-    // the update (their sizes are the indirect dispatches)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipelines[PI_TRACE]);
-    if (cache)
-    {
-        VkMemoryBarrier barrier = {};
-        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &barrier, 0, NULL, 0,
-            NULL);
-        for (uint32_t list = 0; list < TRACE_LIST_COUNT; list++)
-        {
-            pc.m_trace_list = list;
-            vkCmdPushConstants(cmd, m_pipeline_layout,
-                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-            vkCmdDispatchIndirect(cmd, m_buffers[BI_TRACE_LIST].m_buffer,
-                list * 3 * sizeof(uint32_t));
-        }
-    }
-    else
         vkCmdDispatch(cmd, groups64(pc.m_surfel_count), 1, 1);
     computeToComputeBarrier(cmd, 0);
 
     // 4. Irradiance of the pixels and new surfels, per viewport
-    const bool defer = (pc.m_cache & CACHE_DEFER) != 0;
     for (unsigned v = 0; v < viewport_count; v++)
     {
         const Viewport& vp = viewports[v];
@@ -675,46 +578,9 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
             VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         const uint32_t tiles_x = groups8(vp.m_rect[2] - vp.m_rect[0]);
         const uint32_t tiles_y = groups8(vp.m_rect[3] - vp.m_rect[1]);
-        if (defer)
-            clearMissList(cmd);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
             m_pipelines[PI_APPLY]);
         vkCmdDispatch(cmd, tiles_x, tiles_y, 1);
-        if (!defer)
-            continue;
-        // The list of the misses is complete, and its size is the indirect
-        // dispatch
-        {
-            VkMemoryBarrier barrier = {};
-            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
-                VK_ACCESS_SHADER_WRITE_BIT |
-                VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &barrier, 0, NULL,
-                0, NULL);
-        }
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-            m_pipelines[PI_GATHER]);
-        vkCmdDispatchIndirect(cmd, m_buffers[BI_MISS].m_buffer,
-            sizeof(uint32_t));
-        computeToComputeBarrier(cmd, 0);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-            m_pipelines[PI_SPAWN]);
-        vkCmdDispatch(cmd, groups64(tiles_x * tiles_y), 1, 1);
-        computeToComputeBarrier(cmd, 0);
-    }
-
-    // The next frame reads the history written now, with the cameras of
-    // this frame
-    if (cache)
-    {
-        m_history_index = (m_history_index + 1) % m_sets.size();
-        m_prev_camera_count = viewport_count;
-        for (unsigned i = 0; i < viewport_count; i++)
-            m_prev_cameras[i].set(cameras[i]->getUBOData());
     }
 
     // Sampled by the lighting pass, the surfels are read by the next frame

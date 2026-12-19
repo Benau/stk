@@ -203,7 +203,6 @@ private:
         PI_UPDATE,
         PI_TRACE,
         PI_APPLY,
-        PI_GATHER,
         PI_SPAWN,
         PI_COUNT
     };
@@ -247,18 +246,11 @@ private:
     // ------------------------------------------------------------------------
     void createPipelines();
     // ------------------------------------------------------------------------
-    // GEConfig::m_frame_cache
-    static bool isFrameCache();
-    // ------------------------------------------------------------------------
     void destroyPipelines();
     // ------------------------------------------------------------------------
     void createPipeline(const char* shader, VkPipeline* pipeline,
                         const VkSpecializationInfo* specialization = NULL)
                                                                          const;
-    // ------------------------------------------------------------------------
-    // Empties the list of the misses and the spawns of the tiles before
-    // surfel_gi_apply.comp of a viewport (CACHE_DEFER)
-    void clearMissList(VkCommandBuffer cmd);
     // ------------------------------------------------------------------------
     // Black, and sampled by the lighting pass after it
     void clearOutput(VkCommandBuffer cmd);
