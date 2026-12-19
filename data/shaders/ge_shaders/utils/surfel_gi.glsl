@@ -232,11 +232,7 @@ const uint SURFEL_MIN_LIFE = 500u;
 const int SURFEL_LOW_POOL_PER_CAMERA = 8192;
 // A surfel farther than it from all the cameras is recycled
 const float SURFEL_MAX_DISTANCE = 1000.0;
-// The cells of the first level are SURFEL_CELL_SIZE wide, up to
-// SURFEL_LEVEL_DISTANCE from the cameras, every next level doubles both
-const float SURFEL_CELL_SIZE = 2.0;
-const float SURFEL_LEVEL_DISTANCE = 16.0;
-const uint SURFEL_LEVELS = 8u;
+#include "surfel_gi_scale.glsl"
 
 // The cameras of all the viewports are in the push constants
 float getSurfelCameraDistance(vec3 position)
@@ -245,28 +241,6 @@ float getSurfelCameraDistance(vec3 position)
     for (uint i = 0u; i < pc.m_camera_count; i++)
         d = min(d, distance(position, pc.m_cameras[i].xyz));
     return d;
-}
-
-uint getSurfelLevel(float camera_distance)
-{
-    float level = floor(log2(max(camera_distance, SURFEL_LEVEL_DISTANCE) /
-        SURFEL_LEVEL_DISTANCE));
-    return uint(min(level, float(SURFEL_LEVELS - 1u)));
-}
-
-float getSurfelCellSize(uint level)
-{
-    return SURFEL_CELL_SIZE * exp2(float(level));
-}
-
-// At most half a cell of its level, so the 2x2x2 cells nearest to a position
-// (getSurfelNearestCells) have the centers of the surfels which touch it
-float getSurfelRadius(float camera_distance)
-{
-    float radius = max(camera_distance, SURFEL_LEVEL_DISTANCE) *
-        (SURFEL_CELL_SIZE / (4.0 * SURFEL_LEVEL_DISTANCE));
-    return min(radius,
-        getSurfelCellSize(getSurfelLevel(camera_distance)) * 0.5);
 }
 
 // How far a new surfel is moved along the normal of its surface

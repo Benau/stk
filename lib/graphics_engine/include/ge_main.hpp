@@ -168,6 +168,13 @@ struct GERayTracingConfig
     // triangle. It's read when a surfel spawns, so it can be changed at any
     // time (the surfels which exist are not moved)
     bool m_gi_spawn_bias;
+    // The radius of the ambient occlusion (GEVulkanSSAO) follows the radius of
+    // the surfels at the distance of the pixel when the surfel GI is on (twice
+    // of it, it grows with the distance), so it is the occlusion which is
+    // smaller than a surfel, also far away, and m_ssao_radius is not used.
+    // Without the surfel GI m_ssao_radius is the radius, as always. It can be
+    // changed at any time
+    bool m_gi_ao_radius;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -184,6 +191,7 @@ struct GERayTracingConfig
         m_gi_profile = false;
         m_gi_debug_view = 0;
         m_gi_spawn_bias = false;
+        m_gi_ao_radius = false;
     }
 };
 enum GEShadowType : unsigned

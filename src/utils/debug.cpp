@@ -112,6 +112,7 @@ enum DebugMenuCommand
     DEBUG_GE_GI_PROFILE,
     DEBUG_GE_GI_VIEW,
     DEBUG_GE_GI_SPAWN_BIAS,
+    DEBUG_GE_GI_AO_RADIUS,
     DEBUG_GE_SR,
     DEBUG_GE_STOCHASTIC_REFLECTION,
     DEBUG_GE_DR,
@@ -490,6 +491,15 @@ bool handleContextMenuAction(s32 cmd_id)
         rt.m_gi_spawn_bias = !rt.m_gi_spawn_bias;
         Log::info("Debug", "GI spawn bias %s",
             rt.m_gi_spawn_bias ? "on" : "off");
+        break;
+    }
+#endif
+    case DEBUG_GE_GI_AO_RADIUS:
+#ifndef SERVER_ONLY
+    {
+        GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
+        rt.m_gi_ao_radius = !rt.m_gi_ao_radius;
+        Log::info("Debug", "GI AO radius %s", rt.m_gi_ao_radius ? "on" : "off");
         break;
     }
 #endif
@@ -1483,6 +1493,8 @@ bool onEvent(const SEvent &event)
                 DEBUG_GE_GI_VIEW);
             sub->addItem(L"Toggle GE GI spawn bias",
                 DEBUG_GE_GI_SPAWN_BIAS);
+            sub->addItem(L"Toggle GE GI AO radius (follows surfel size)",
+                DEBUG_GE_GI_AO_RADIUS);
             sub->addItem(L"Toggle GE Solid Reflection", DEBUG_GE_SR);
             sub->addItem(L"Toggle GE stochastic reflection",
                 DEBUG_GE_STOCHASTIC_REFLECTION);

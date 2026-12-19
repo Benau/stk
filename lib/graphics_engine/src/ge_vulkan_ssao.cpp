@@ -44,7 +44,7 @@ GEVulkanSSAO::GEVulkanSSAO(GEVulkanDriver* vk,
               m_data_layout(VK_NULL_HANDLE), m_pipeline_layout(VK_NULL_HANDLE),
               m_depth_pipeline(VK_NULL_HANDLE), m_down_pipeline(VK_NULL_HANDLE),
               m_ao_pipeline(VK_NULL_HANDLE), m_blur_pipeline(VK_NULL_HANDLE),
-              m_upsample_pipeline(VK_NULL_HANDLE)
+              m_upsample_pipeline(VK_NULL_HANDLE), m_surfel_gi(false)
 {
     m_depth_views.fill(VK_NULL_HANDLE);
     m_ao_half.fill(NULL);
@@ -378,6 +378,9 @@ bool GEVulkanSSAO::render(VkCommandBuffer cmd,
     pc.m_params[0] = config->m_ssao_radius;
     pc.m_params[1] = config->m_ssao_sigma;
     pc.m_params[2] = config->m_ssao_k;
+    // 1 uses the radius of the surfels (ssao.comp)
+    if (m_surfel_gi && config->m_ray_tracing.m_gi_ao_radius)
+        pc.m_params[3] = 1.0f;
 
     // Which area every pass is dispatched for (in threads)
     enum Area
