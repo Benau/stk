@@ -21,7 +21,7 @@ GEVulkanGodRays::GEVulkanGodRays(GEVulkanDriver* vk,
                  // big as the one of the half size light scattering and the
                  // factor is a half of it. The width is not smaller than a
                  // quarter texel, and it has no maximum
-                 0.5f, 0.25f, std::numeric_limits<float>::max() })
+                 0.5f, 0.25f, std::numeric_limits<float>::max(), false })
 {
 }   // GEVulkanGodRays
 

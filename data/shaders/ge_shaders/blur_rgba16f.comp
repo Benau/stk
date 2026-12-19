@@ -1,0 +1,7 @@
+#define BLUR_FORMAT rgba16f
+#include "utils/blur.glsl"
+
+void main()
+{
+    blurMain();
+}

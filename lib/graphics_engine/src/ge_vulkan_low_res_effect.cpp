@@ -29,11 +29,8 @@ GEVulkanLowResEffect::GEVulkanLowResEffect(GEVulkanDriver* vk,
 {
     m_images.fill(NULL);
     m_sets.fill(VK_NULL_HANDLE);
-    // No alpha is needed and the values are never negative, B10G11R11 has the
-    // range and half of the memory of RGBA16F (storage image support of it
-    // is optional)
     VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    if (GEVulkanFeatures::supportsShaderStorageImageExtendedFormats())
+    if (!params.m_use_alpha && GEVulkanFeatures::supportsShaderStorageImageExtendedFormats())
         format = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     try
     {
@@ -155,7 +152,7 @@ void GEVulkanLowResEffect::createDescriptors(GEVulkanAttachmentTexture* depth)
 // ----------------------------------------------------------------------------
 void GEVulkanLowResEffect::createBlurPipeline()
 {
-    createBlurPipelines("blur_hdr.comp", m_layout,
+    createBlurPipelines(m_params.m_use_alpha ? "blur_rgba16f.comp" : "blur_hdr.comp", m_layout,
         blurModeBit(BM_GAUSSIAN), &m_blur_pipelines);
 }   // createBlurPipeline
 
@@ -200,7 +197,7 @@ void GEVulkanLowResEffect::createPipeline()
     pipeline_info.stage.pName = "main";
     // The shadow specialization constants are also used by the deferred
     // lighting shaders. A low-res effect which does not declare them simply
-    // ignores them (for example, god_rays.comp). Anything which the track can
+    // ignores them. Anything which the track can
     // change at runtime (the light shafts) has to be a push constant.
     struct Constants
     {
