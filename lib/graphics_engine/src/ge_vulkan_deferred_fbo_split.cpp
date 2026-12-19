@@ -331,7 +331,8 @@ GEVulkanDeferredFBOSplit::GEVulkanDeferredFBOSplit(GEVulkanDriver* vk,
         try
         {
             m_surfel_gi.reset(new GEVulkanSurfelGI(vk, getSize(),
-                m_depth_texture, m_attachments[GVDFT_NORMAL]));
+                m_depth_texture, m_attachments[GVDFT_NORMAL],
+                m_attachments[GVDFT_VERTEX_NORMAL]));
         }
         catch (const std::exception& e)
         {

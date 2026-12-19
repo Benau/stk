@@ -1,11 +1,14 @@
 #include "ge_vulkan_surfel_gi.hpp"
+#include "ge_vulkan_features.hpp"
 
 #include "ge_main.hpp"
 #include "ge_vulkan_attachment_texture.hpp"
 #include "ge_vulkan_camera_scene_node.hpp"
+#include "ge_vulkan_command_loader.hpp"
 #include "ge_vulkan_draw_call.hpp"
 #include "ge_vulkan_driver.hpp"
 #include "ge_vulkan_environment_map.hpp"
+#include "ge_vulkan_light_handler.hpp"
 #include "ge_vulkan_rt_scene.hpp"
 #include "ge_vulkan_shader_manager.hpp"
 #include "ge_vulkan_skybox_renderer.hpp"
@@ -29,11 +32,10 @@ uint32_t groups64(uint32_t count)
 }   // groups64
 
 // ----------------------------------------------------------------------------
-// Groups of 8x8 threads which cover a size
-uint32_t groups8(int32_t size)
+uint32_t screenGroups(int32_t size, uint32_t pixels_per_group)
 {
-    return (uint32_t)(std::max(size, 0) + 7) / 8;
-}   // groups8
+    return (uint32_t(std::max(size, 0)) + pixels_per_group - 1) / pixels_per_group;
+}
 
 }   // anonymous namespace
 
@@ -41,25 +43,27 @@ uint32_t groups8(int32_t size)
 GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
                                    const irr::core::dimension2d<irr::u32>& size,
                                    GEVulkanAttachmentTexture* depth,
-                                   GEVulkanAttachmentTexture* normal)
+                                   GEVulkanAttachmentTexture* normal,
+                                   GEVulkanAttachmentTexture* vertex_normal)
                 : GEVulkanPostProcessing(vk, size), m_buffers(), m_gi(NULL),
-                  m_history(), m_layout(VK_NULL_HANDLE),
-                  m_pool(VK_NULL_HANDLE), m_sets(),
+                  m_representatives(NULL), m_layout(VK_NULL_HANDLE),
+                  m_pool(VK_NULL_HANDLE), m_set(VK_NULL_HANDLE),
                   m_data_layout(VK_NULL_HANDLE),
                   m_pipeline_layout(VK_NULL_HANDLE), m_options(),
-                  m_pipelines(), m_frame(0), m_time(0), m_last_render(0),
-                  m_rt_build_count(0), m_needs_reset(true), m_surfel_count(0),
-                  m_cleared(false), m_prev_cameras(), m_prev_camera_count(0),
-                  m_history_index(0)
+                  m_pipelines(), m_frame(0),
+                  m_time(0), m_last_render(0), m_rt_build_count(0),
+                  m_needs_reset(true), m_surfel_count(0), m_cleared(false)
 {
     for (Buffer& b : m_buffers)
     {
         b.m_buffer = VK_NULL_HANDLE;
         b.m_memory = VK_NULL_HANDLE;
     }
+    m_fog_history.m_buffer = VK_NULL_HANDLE;
+    m_fog_history.m_memory = VK_NULL_HANDLE;
     m_pipelines.fill(VK_NULL_HANDLE);
-    m_history.fill(NULL);
-    m_sets.fill(VK_NULL_HANDLE);
+    m_depth_step = depth->getInternalFormat() == VK_FORMAT_D16_UNORM ? 1.0f / 65535.0f :
+        depth->getInternalFormat() == VK_FORMAT_D24_UNORM_S8_UINT ? 1.0f / 16777215.0f : 0.0f;
     if (!m_vk->getRTScene())
         throw std::runtime_error("No ray traced scene for GEVulkanSurfelGI");
     try
@@ -69,17 +73,38 @@ GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         initializeGeneralImages(&m_gi, 1);
-        // Only read and written by surfel_gi_apply.comp (it's never read
-        // before it's written, see CACHE_HISTORY)
-        for (GEVulkanAttachmentTexture*& history : m_history)
+        const GERayTracingConfig& rt = getGEConfig()->m_ray_tracing;
+        m_surfels_per_camera = std::max<uint32_t>(32768u, std::min<uint32_t>(
+            rt.m_gi_surfels_per_camera, MAX_TOTAL_SURFELS)) & ~63u;
+        m_level_distance = std::max(4.0f, std::min(rt.m_gi_level_distance, 256.0f));
+        m_cell_capacity = std::max<uint32_t>(CELL_INLINE_CAPACITY,
+            std::min<uint32_t>(rt.m_gi_cell_capacity, 256u)) & ~3u;
+        m_primary_budget = std::max<uint32_t>(16384u, std::min<uint32_t>(
+            rt.m_gi_primary_budget, 1000000u));
+        const uint64_t gather_limit = std::max<uint64_t>(16384u, rt.m_gi_gather_limit);
+        const auto& limits = m_vk->getPhysicalDeviceProperties().limits;
+        const uint32_t storage_cap = uint32_t(std::min<VkDeviceSize>(
+            MAX_TOTAL_SURFELS, limits.maxStorageBufferRange / sizeof(SurfaceLighting))) & ~63u;
+        m_surfels_per_camera = std::min(m_surfels_per_camera, storage_cap);
+        m_max_surfels = std::max<uint32_t>(m_surfels_per_camera,
+            std::min<uint32_t>(m_surfels_per_camera * MAX_CAMERAS, storage_cap));
+        auto gather_size = halfSize(size);
+        while (uint64_t(gather_size.Width) * gather_size.Height > gather_limit)
         {
-            history = new GEVulkanAttachmentTexture(vk, size,
-                VK_FORMAT_R32G32_UINT, VK_IMAGE_USAGE_STORAGE_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT);
+            m_gather_stride += 2;
+            gather_size.Width = (size.Width + m_gather_stride - 1) / m_gather_stride;
+            gather_size.Height = (size.Height + m_gather_stride - 1) / m_gather_stride;
         }
-        initializeGeneralImages(m_history.data(), m_history.size());
+        m_representatives = new GEVulkanAttachmentTexture(vk, gather_size,
+            VK_FORMAT_R32G32_UINT, VK_IMAGE_USAGE_STORAGE_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+        initializeGeneralImages(&m_representatives, 1);
         createBuffers();
-        createDescriptors(depth, normal);
+        VkCommandBuffer init = GEVulkanCommandLoader::beginSingleTimeCommands();
+        vkCmdFillBuffer(init, getProbeField(), 0, 80, 0);
+        vkCmdFillBuffer(init, m_fog_history.m_buffer, 0, FOG_HISTORY_HEADER_BYTES, 0);
+        GEVulkanCommandLoader::endSingleTimeCommands(init);
+        createDescriptors(depth, normal, vertex_normal);
     }
     catch (...)
     {
@@ -129,17 +154,18 @@ void GEVulkanSurfelGI::destroy()
         b.m_buffer = VK_NULL_HANDLE;
         b.m_memory = VK_NULL_HANDLE;
     }
+    if (m_fog_history.m_buffer != VK_NULL_HANDLE)
+        vmaDestroyBuffer(m_vk->getVmaAllocator(), m_fog_history.m_buffer, m_fog_history.m_memory);
+    m_fog_history.m_buffer = VK_NULL_HANDLE;
+    m_fog_history.m_memory = VK_NULL_HANDLE;
     delete m_gi;
     m_gi = NULL;
-    for (GEVulkanAttachmentTexture*& history : m_history)
-    {
-        delete history;
-        history = NULL;
-    }
+    delete m_representatives;
+    m_representatives = NULL;
     m_data_layout = VK_NULL_HANDLE;
     m_pool = VK_NULL_HANDLE;
     m_layout = VK_NULL_HANDLE;
-    m_sets.fill(VK_NULL_HANDLE);
+    m_set = VK_NULL_HANDLE;
 }   // destroy
 
 // ----------------------------------------------------------------------------
@@ -151,36 +177,29 @@ VkImageView GEVulkanSurfelGI::getImageView() const
 // ----------------------------------------------------------------------------
 void GEVulkanSurfelGI::createBuffers()
 {
-    // Only the gpu reads and writes them, surfel_gi_clear.comp fills them on
-    // the first frame (the cameras of the last frame are updated by the
-    // command buffer)
     const std::array<VkDeviceSize, BI_COUNT> sizes =
     {{
-        sizeof(Surfel) * MAX_SURFELS,
-        sizeof(int32_t) + sizeof(uint32_t) * MAX_SURFELS,
+        sizeof(Surfel) * m_max_surfels,
+        sizeof(int32_t) + sizeof(uint32_t) * m_max_surfels,
+        sizeof(uint32_t) * (4 * CELL_COUNT + 4),
+        sizeof(uint32_t) * (CELL_COUNT * CELL_INLINE_CAPACITY + 12 * m_max_surfels),
         sizeof(uint32_t) * CELL_COUNT,
-        sizeof(uint32_t) * CELL_COUNT * CELL_CAPACITY,
-        sizeof(uint32_t) * CELL_COUNT,
-        sizeof(GEVulkanPrevCamera) * MAX_CAMERAS,
-        sizeof(uint32_t) * (4 + m_size.Width * m_size.Height),
-        sizeof(uint32_t) * ((m_size.Width + 7) / 8) * ((m_size.Height + 7) / 8),
-        sizeof(uint32_t) * (4 * TRACE_LIST_COUNT +
-            TRACE_LIST_COUNT * MAX_SURFELS)
+        sizeof(uint32_t) * (1 + m_max_surfels),
+        sizeof(uint32_t) * (4 + 2 * TRACE_LIST_COUNT +
+            TRACE_LIST_COUNT * m_max_surfels),
+        VkDeviceSize(PROBE_FIELD_HEADER_BYTES) + VkDeviceSize(PROBE_LAYER_BYTES) * m_probe_layers,
+        sizeof(uint32_t) * MAX_CAMERAS * (PROBE_BATCH * (PROBE_RAYS * 4 + 2) + PROBE_BANDS * (1 + PROBE_BATCH)),
+        sizeof(SurfaceLighting) * m_max_surfels
     }};
     for (unsigned i = 0; i < BI_COUNT; i++)
     {
         VmaAllocationCreateInfo alloc_info = {};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        if (i == BI_PREV_CAMERA || i == BI_TILE_SPAWN)
-            usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (i == BI_TRACE_LIST)
+        if (i == BI_PROBES)
+            usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (i == BI_CELL_COUNT || i == BI_TRACE_LIST)
             usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-        if (i == BI_MISS)
-        {
-            usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-        }
         if (!m_vk->createBuffer(sizes[i], usage, alloc_info,
             m_buffers[i].m_buffer, m_buffers[i].m_memory))
         {
@@ -188,26 +207,35 @@ void GEVulkanSurfelGI::createBuffers()
                 "GEVulkanSurfelGI");
         }
     }
+    {
+        VmaAllocationCreateInfo alloc_info = {};
+        alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        if (!m_vk->createBuffer(FOG_HISTORY_BYTES,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            alloc_info, m_fog_history.m_buffer, m_fog_history.m_memory))
+        {
+            throw std::runtime_error("createBuffer failed for "
+                "GEVulkanSurfelGI fog history");
+        }
+    }
 }   // createBuffers
 
 // ----------------------------------------------------------------------------
 void GEVulkanSurfelGI::createDescriptors(GEVulkanAttachmentTexture* depth,
-                                         GEVulkanAttachmentTexture* normal)
+    GEVulkanAttachmentTexture* normal, GEVulkanAttachmentTexture* vertex_normal)
 {
-    // The g-buffer (combined image samplers), the output, the buffers and the
-    // history which is read and written (storage images)
-    const unsigned binding_count = 3 + BI_COUNT + 2;
+    const unsigned binding_count = 3 + BI_COUNT + 3;
     VkDevice device = m_vk->getDevice();
     std::array<VkDescriptorSetLayoutBinding, binding_count> bindings = {};
-    for (unsigned i = 0; i < bindings.size(); i++)
+    for (unsigned b = 0; b < 3 + BI_COUNT + 3; b++)
     {
-        bindings[i].binding = i;
-        bindings[i].descriptorCount = 1;
-        bindings[i].descriptorType = i < 2 ?
+        bindings[b].binding = b;
+        bindings[b].descriptorCount = 1;
+        bindings[b].descriptorType = b < 3 ?
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER :
-            i == 2 || i >= 3 + BI_COUNT ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE :
+            (b >= 3 + BI_COUNT && b < 3 + BI_COUNT + 2) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE :
             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[b].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo layout_info = {};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -220,17 +248,16 @@ void GEVulkanSurfelGI::createDescriptors(GEVulkanAttachmentTexture* depth,
             "GEVulkanSurfelGI");
     }
 
-    const unsigned set_count = m_sets.size();
     std::array<VkDescriptorPoolSize, 3> pool_sizes = {};
     pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    pool_sizes[0].descriptorCount = 2 * set_count;
+    pool_sizes[0].descriptorCount = 3;
     pool_sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    pool_sizes[1].descriptorCount = 3 * set_count;
+    pool_sizes[1].descriptorCount = 2;
     pool_sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    pool_sizes[2].descriptorCount = BI_COUNT * set_count;
+    pool_sizes[2].descriptorCount = BI_COUNT + 1;
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_info.maxSets = set_count;
+    pool_info.maxSets = 1;
     pool_info.poolSizeCount = pool_sizes.size();
     pool_info.pPoolSizes = pool_sizes.data();
     if (vkCreateDescriptorPool(device, &pool_info, NULL, &m_pool) !=
@@ -240,62 +267,63 @@ void GEVulkanSurfelGI::createDescriptors(GEVulkanAttachmentTexture* depth,
             "GEVulkanSurfelGI");
     }
 
-    std::array<VkDescriptorSetLayout, 2> set_layouts = {{ m_layout, m_layout }};
     VkDescriptorSetAllocateInfo alloc_info = {};
     alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     alloc_info.descriptorPool = m_pool;
-    alloc_info.descriptorSetCount = set_count;
-    alloc_info.pSetLayouts = set_layouts.data();
-    if (vkAllocateDescriptorSets(device, &alloc_info, m_sets.data()) !=
+    alloc_info.descriptorSetCount = 1;
+    alloc_info.pSetLayouts = &m_layout;
+    if (vkAllocateDescriptorSets(device, &alloc_info, &m_set) !=
         VK_SUCCESS)
     {
         throw std::runtime_error("vkAllocateDescriptorSets failed for "
             "GEVulkanSurfelGI");
     }
 
-    for (unsigned set = 0; set < set_count; set++)
+    std::array<VkDescriptorImageInfo, 5> image_infos = {};
+    image_infos[0].sampler = m_vk->getSampler(GVS_NEAREST);
+    image_infos[0].imageView = (VkImageView)depth->getTextureHandler();
+    image_infos[0].imageLayout =
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    image_infos[1].sampler = m_vk->getSampler(GVS_NEAREST);
+    image_infos[1].imageView = (VkImageView)normal->getTextureHandler();
+    image_infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image_infos[2].sampler = m_vk->getSampler(GVS_NEAREST);
+    image_infos[2].imageView = (VkImageView)vertex_normal->getTextureHandler();
+    image_infos[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    image_infos[3].imageView = (VkImageView)m_representatives->getTextureHandler();
+    image_infos[3].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    image_infos[4].imageView = getImageView();
+    image_infos[4].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    std::array<VkDescriptorBufferInfo, BI_COUNT + 1> buffer_infos = {};
+    for (unsigned i = 0; i < BI_COUNT; i++)
     {
-        std::array<VkDescriptorImageInfo, 5> image_infos = {};
-        image_infos[0].sampler = m_vk->getSampler(GVS_NEAREST);
-        image_infos[0].imageView = (VkImageView)depth->getTextureHandler();
-        image_infos[0].imageLayout =
-            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        image_infos[1].sampler = m_vk->getSampler(GVS_NEAREST);
-        image_infos[1].imageView = (VkImageView)normal->getTextureHandler();
-        image_infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        image_infos[2].imageView = getImageView();
-        image_infos[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        // Read the history of this set, write the other one
-        image_infos[3].imageView =
-            (VkImageView)m_history[set]->getTextureHandler();
-        image_infos[3].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        image_infos[4].imageView =
-            (VkImageView)m_history[(set + 1) % set_count]->getTextureHandler();
-        image_infos[4].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        std::array<VkDescriptorBufferInfo, BI_COUNT> buffer_infos = {};
-        for (unsigned i = 0; i < BI_COUNT; i++)
-        {
-            buffer_infos[i].buffer = m_buffers[i].m_buffer;
-            buffer_infos[i].offset = 0;
-            buffer_infos[i].range = VK_WHOLE_SIZE;
-        }
-        std::array<VkWriteDescriptorSet, binding_count> writes = {};
-        for (unsigned i = 0; i < writes.size(); i++)
-        {
-            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = m_sets[set];
-            writes[i].dstBinding = i;
-            writes[i].descriptorCount = 1;
-            writes[i].descriptorType = bindings[i].descriptorType;
-            if (i < 3)
-                writes[i].pImageInfo = &image_infos[i];
-            else if (i < 3 + BI_COUNT)
-                writes[i].pBufferInfo = &buffer_infos[i - 3];
-            else
-                writes[i].pImageInfo = &image_infos[i - BI_COUNT];
-        }
-        vkUpdateDescriptorSets(device, writes.size(), writes.data(), 0, NULL);
+        buffer_infos[i].buffer = m_buffers[i].m_buffer;
+        buffer_infos[i].offset = 0;
+        buffer_infos[i].range = VK_WHOLE_SIZE;
     }
+    buffer_infos[BI_COUNT].buffer = m_fog_history.m_buffer;
+    buffer_infos[BI_COUNT].offset = 0;
+    buffer_infos[BI_COUNT].range = VK_WHOLE_SIZE;
+    std::array<VkWriteDescriptorSet, binding_count> writes = {};
+    for (unsigned i = 0; i < writes.size(); i++)
+    {
+        const unsigned b = bindings[i].binding;
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = m_set;
+        writes[i].dstBinding = b;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = bindings[i].descriptorType;
+        if (b < 3)
+            writes[i].pImageInfo = &image_infos[b];
+        else if (b < 3 + BI_COUNT)
+            writes[i].pBufferInfo = &buffer_infos[b - 3];
+        else if (b < 3 + BI_COUNT + 2)
+            writes[i].pImageInfo = &image_infos[3 + (b - (3 + BI_COUNT))];
+        else
+            writes[i].pBufferInfo = &buffer_infos[BI_COUNT];
+    }
+    vkUpdateDescriptorSets(device, writes.size(), writes.data(), 0, NULL);
+
 }   // createDescriptors
 
 // ----------------------------------------------------------------------------
@@ -427,6 +455,7 @@ void GEVulkanSurfelGI::clearOutput(VkCommandBuffer cmd)
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
     VkClearColorValue black = {};
+    vkCmdFillBuffer(cmd, getProbeField(), sizeof(SurfelPushConstants::m_cameras), sizeof(uint32_t), 0);
     VkImageSubresourceRange range = {};
     range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     range.levelCount = 1;
@@ -501,10 +530,15 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         clearOutput(cmd);
         return false;
     }
-    m_cleared = false;
-
     SurfelPushConstants pc = {};
     pc.m_frame = ++m_frame;
+    if (!pc.m_frame)
+    {
+        pc.m_frame = ++m_frame;
+        m_needs_reset = true;
+    }
+    pc.m_geometry_count = rt_scene->getActiveGeometries(m_vk->getCurrentBufferIdx());
+    pc.m_depth_step = m_depth_step;
     // The time of the frame, at most a tenth of a second (a hitch, or the
     // first frame) so a long pause doesn't fill in everything at once
     const uint64_t now = getMonoTimeMs();
@@ -512,15 +546,14 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     if (m_frame > 1)
         dt_ms = std::min<uint64_t>(now - m_last_render, 100);
     m_last_render = now;
-    m_time += (uint32_t)dt_ms;
-    pc.m_time = m_time;
     pc.m_steps = (float)dt_ms * (60.0f / 1000.0f);
     const unsigned camera_count =
-        std::min<unsigned>((unsigned)p.size(), MAX_CAMERAS);
+        std::min<unsigned>((unsigned)cameras.size(), MAX_CAMERAS);
     pc.m_camera_count = camera_count;
     // Every camera has its own budget, the ids above the pool in use are not
     // in the free stack, so it's cleared when the count of them changes
-    pc.m_surfel_count = SURFELS_PER_CAMERA * camera_count;
+    pc.m_surfel_count = std::min<uint32_t>(
+        m_surfels_per_camera * camera_count, m_max_surfels);
     if (pc.m_surfel_count != m_surfel_count)
     {
         m_surfel_count = pc.m_surfel_count;
@@ -529,24 +562,30 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     for (unsigned i = 0; i < camera_count; i++)
     {
         const irr::core::matrix4& inverse_view =
-            p[i].second->getUBOData()->m_inverse_view_matrix;
+            cameras[i]->getUBOData()->m_inverse_view_matrix;
         pc.m_cameras[i][0] = inverse_view[12];
         pc.m_cameras[i][1] = inverse_view[13];
         pc.m_cameras[i][2] = inverse_view[14];
-        pc.m_cameras[i][3] = 1.0f;
+        pc.m_cameras[i][3] = float(m_probe_levels[i]);
+        const unsigned prior = unsigned(m_grid_cameras[i][3]);
+        if ((prior > m_grid_probe_limit || m_probe_levels[i] > m_probe_layers / camera_count) &&
+            (prior != m_probe_levels[i] || m_grid_probe_limit != m_probe_layers / camera_count))
+            m_needs_reset = true;
     }
-    // The surfels are on the triangles of the static BLAS, which is new
     if (m_needs_reset || m_rt_build_count != rt_scene->getBuildCount())
     {
-        pc.m_reset = 1;
+        pc.m_cache |= RESET_CACHE;
         m_needs_reset = false;
         m_rt_build_count = rt_scene->getBuildCount();
     }
+    memcpy(m_grid_cameras, pc.m_cameras, sizeof(m_grid_cameras));
+    m_grid_probe_limit = m_probe_layers / camera_count;
+    m_time += (uint32_t)dt_ms;
+    m_cleared = false;
+    pc.m_time = m_time;
     const unsigned viewport_count =
         std::min<unsigned>((unsigned)viewports.size(), MAX_CAMERAS);
-    // The depth and the normal of the g-buffer are written, the scene is
-    // built, the cameras of the last frame are updated, and what the last
-    // frame read or wrote has to be finished
+
     {
         VkMemoryBarrier barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -569,9 +608,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipeline_layout, 0, 1, rt_scene->getDescriptorSet(buffer_idx), 0,
         NULL);
-    // The history of the last frame is read, the other one written
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-        m_pipeline_layout, 2, 1, &m_sets[m_history_index], 0, NULL);
+        m_pipeline_layout, 2, 1, &m_set, 0, NULL);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipeline_layout, 3, 1,
         m_vk->getMeshTextureDescriptor()->getRTDescriptorSet(), 0, NULL);
@@ -588,25 +626,72 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
         sizeof(pc), &pc);
 
-    // 1. Empty cells (and pool)
+    uint32_t material_count = (pc.m_cache & RESET_CACHE) != 0 ? pc.m_geometry_count :
+        std::max(pc.m_geometry_count, m_previous_geometry_count);
+    m_previous_geometry_count = pc.m_geometry_count;
+    if (material_count > 0)
+    {
+        const uint32_t groups = (material_count + 3) / 4;
+        const uint32_t columns = std::min(groups, 65535u);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_MATERIALS]);
+        vkCmdDispatch(cmd, columns, (groups + columns - 1) / columns, 1);
+    }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipelines[PI_CLEAR]);
-    vkCmdDispatch(cmd,
-        groups64(std::max<uint32_t>(CELL_COUNT, pc.m_surfel_count)), 1, 1);
-    computeToComputeBarrier(cmd, 0);
+    const uint32_t clear_count = (pc.m_cache & RESET_CACHE) != 0 ?
+        std::max<uint32_t>(CELL_COUNT, pc.m_surfel_count) : uint32_t(CELL_COUNT);
+    vkCmdDispatch(cmd, groups64(clear_count), 1, 1);
+    auto indirect_ready = [cmd]()
+    {
+        VkMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 1, &barrier, 0, NULL, 0, NULL);
+    };
+    indirect_ready();
 
-    // 2. Recycle, resize and register in the cells (and the lists of the trace)
+    const VkDeviceSize pool_dispatch = (4 * CELL_COUNT + 1) * sizeof(uint32_t);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_pipelines[PI_UPDATE]);
-    vkCmdDispatch(cmd, groups64(pc.m_surfel_count), 1, 1);
+    vkCmdDispatchIndirect(cmd, m_buffers[BI_CELL_COUNT].m_buffer, pool_dispatch);
     computeToComputeBarrier(cmd, 0);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-        m_pipelines[PI_TRACE]);
-        vkCmdDispatch(cmd, groups64(pc.m_surfel_count), 1, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_SPAWN]);
+    for (unsigned index = 0; index < viewport_count; ++index)
+    {
+        const Viewport& vp = viewports[index];
+        if (isEmptyRect(vp.m_rect))
+            continue;
+        vp.m_draw_call->bindDataDescriptorSet(m_vk, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 1);
+        std::copy(vp.m_rect.begin(), vp.m_rect.end(), pc.m_rect);
+        vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        const uint32_t spawn_group = 4 * std::max(2u, m_gather_stride / 2);
+        vkCmdDispatch(cmd, screenGroups(vp.m_rect[2] - vp.m_rect[0], spawn_group),
+            screenGroups(vp.m_rect[3] - vp.m_rect[1], spawn_group), 1);
+        if (index + 1 < viewport_count)
+            computeToComputeBarrier(cmd, 0);
+    }
+    computeToComputeBarrier(cmd, 0);
+    first_dc->bindDataDescriptorSet(m_vk, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_TRACE_SCHEDULE]);
+    vkCmdDispatch(cmd, groups64(PROBE_LEVEL_SIZE), camera_count, 1);
+    indirect_ready();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_PROBE_TRACE]);
+    vkCmdDispatch(cmd, PROBE_BATCH, camera_count, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_TRACE]);
+    vkCmdDispatchIndirect(cmd, m_buffers[BI_TRACE_LIST].m_buffer, 0);
     computeToComputeBarrier(cmd, 0);
 
-    // 4. Irradiance of the pixels and new surfels, per viewport
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_PROBE_FILTER]);
+    vkCmdDispatch(cmd, PROBE_BATCH, camera_count, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_SHARE]);
+    vkCmdDispatchIndirect(cmd, m_buffers[BI_CELL_COUNT].m_buffer, pool_dispatch);
+    computeToComputeBarrier(cmd, 0);
+
     for (unsigned v = 0; v < viewport_count; v++)
     {
         const Viewport& vp = viewports[v];
@@ -614,16 +699,62 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
             continue;
         vp.m_draw_call->bindDataDescriptorSet(m_vk, cmd,
             VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 1);
+        const auto* lights = vp.m_draw_call->getLightHandler();
+        const bool has_fog = lights && lights->hasVolumetricFog();
+        struct FogView
+        {
+            float shaft_color[3];
+            uint32_t sources, index, has_map, frame, reset;
+            float steps;
+        } fog_view = {};
+        if (has_fog)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_FOG]);
+            const VkDescriptorSet* view_env = vp.m_draw_call->getEnvDescriptorSet(m_vk);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout,
+                4, 1, view_env, 0, nullptr);
+            const auto& color = m_vk->getGodRaysColor();
+            const bool god_rays = m_vk->isGodRaysEnabled();
+            uint32_t sources = 0u;
+            if (getGEConfig()->m_light_scatter)
+            {
+                if (lights->hasVolumetricPointLight())
+                    sources |= 1u;
+                if (lights->hasVolumetricSunLight(god_rays, color))
+                    sources |= god_rays ? (2u | 4u) : 2u;
+            }
+            fog_view = { { color.X, color.Y, color.Z },
+                sources,
+                v, view_env != m_vk->getSkyBoxRenderer()->getDummyEnvDescriptorSet(),
+                pc.m_frame, (pc.m_cache & RESET_CACHE) != 0 ? 1u : 0u, pc.m_steps };
+            vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fog_view), &fog_view);
+            vkCmdDispatch(cmd, (FOG_COLUMNS + 7) / 8, (FOG_ROWS + 7) / 8, 1);
+        }
         for (unsigned i = 0; i < 4; i++)
             pc.m_rect[i] = vp.m_rect[i];
-        pc.m_viewport_index = v;
         vkCmdPushConstants(cmd, m_pipeline_layout,
             VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        const uint32_t tiles_x = groups8(vp.m_rect[2] - vp.m_rect[0]);
-        const uint32_t tiles_y = groups8(vp.m_rect[3] - vp.m_rect[1]);
+        const int32_t width = vp.m_rect[2] - vp.m_rect[0];
+        const int32_t height = vp.m_rect[3] - vp.m_rect[1];
+        const uint32_t tiles_x = screenGroups(width, 8 * m_gather_stride);
+        const uint32_t tiles_y = screenGroups(height, 8 * m_gather_stride);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
             m_pipelines[PI_APPLY]);
         vkCmdDispatch(cmd, tiles_x, tiles_y, 1);
+        computeToComputeBarrier(cmd, 0);
+        if (has_fog)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_FOG_INTEGRATE]);
+            vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fog_view), &fog_view);
+            vkCmdDispatch(cmd, (FOG_COLUMNS + 7) / 8, (FOG_ROWS + 7) / 8, 1);
+            vkCmdPushConstants(cmd, m_pipeline_layout,
+                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelines[PI_UPSCALE]);
+        const uint32_t resolve_group = 8 * std::min(2u, m_gather_stride / 2);
+        vkCmdDispatch(cmd, screenGroups(width, resolve_group), screenGroups(height, resolve_group), 1);
+        if (v + 1 < viewport_count)
+            computeToComputeBarrier(cmd, 0);
     }
 
     // Sampled by the lighting pass, the surfels are read by the next frame
@@ -633,7 +764,7 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &barrier, 0, NULL, 0,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &barrier, 0, NULL, 0,
             NULL);
     }
     // The depth and the normal are read by the compute shaders (execution
