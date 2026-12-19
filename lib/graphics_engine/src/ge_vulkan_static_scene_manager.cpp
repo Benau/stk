@@ -189,10 +189,10 @@ void GEVulkanStaticSceneManager::cache(Node* node)
     m_entries.push_back({node, lod});
     Node* highest = lod ? lod->getHighestLevel() : node;
     m_rt_meshes.push_back(highest);
-    static const auto grass = GEMaterialManager::getIrrMaterialType("grass");
     for (unsigned index = 0; index < highest->getMaterialCount(); index++)
     {
-        if (highest->getMaterialType(index) == grass)
+        const auto* material = GEMaterialManager::getMaterial(highest->getMaterialType(index));
+        if (material && material->getVertexDeformation(false) == GEVertexDeformation::Wind)
         {
             m_rt_grass.push_back(highest);
             break;

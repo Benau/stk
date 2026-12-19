@@ -49,8 +49,7 @@ void main()
     // The weight is v_color.r of grass.vert, which is the vertex attribute
     // (A8B8G8R8) of the lowest 8 bits of the color word
     float weight = float(u_mesh_cache[s + 4u] & 0xFFu) / 255.0;
-    vec3 moved = position +
-        getGrassWindOffset(pc.m_wind_direction, position.y) * weight;
+    vec3 moved = getGrassVertexPosition(position, weight, pc.m_wind_direction);
 
     uint d = pc.m_dst_word + i * 3u;
     u_rt_data[d] = floatBitsToUint(moved.x);

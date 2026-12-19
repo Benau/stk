@@ -11,8 +11,6 @@ layout(push_constant) uniform Constants
 
 void main()
 {
-    const vec3 offset = getGrassWindOffset(u_push_constants.m_wind_direction,
-        v_position.y);
 #ifdef RAY_QUERY_ENABLED
     // The wind is applied in the model space (the translation is not moved
     // by it), so the BLAS of the grass for ray tracing can be skinned once for
@@ -22,11 +20,11 @@ void main()
         u_object_buffer.m_objects[gl_InstanceIndex].m_translation,
         u_object_buffer.m_objects[gl_InstanceIndex].m_rotation,
         u_object_buffer.m_objects[gl_InstanceIndex].m_scale,
-        v_position + offset * v_color.r);
+        getGrassVertexPosition(v_position, v_color.r, u_push_constants.m_wind_direction));
 #else
     vec4 v_world_position = getWorldPosition(
-        u_object_buffer.m_objects[gl_InstanceIndex].m_translation + offset *
-        v_color.r,
+        u_object_buffer.m_objects[gl_InstanceIndex].m_translation +
+        getGrassWindOffset(u_push_constants.m_wind_direction, v_position.y) * v_color.r,
         u_object_buffer.m_objects[gl_InstanceIndex].m_rotation,
         u_object_buffer.m_objects[gl_InstanceIndex].m_scale, v_position);
 #endif

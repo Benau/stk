@@ -14,3 +14,8 @@ vec3 getGrassWindOffset(vec3 wind_direction, float model_y)
     offset += vec3(cos(wind_direction) * 0.7);
     return offset;
 }
+
+vec3 getGrassVertexPosition(vec3 position, float weight, vec3 wind_direction)
+{
+    return position + weight * getGrassWindOffset(wind_direction, position.y);
+}

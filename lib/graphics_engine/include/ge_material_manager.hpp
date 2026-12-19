@@ -13,6 +13,8 @@
 namespace GE
 {
 
+enum class GEVertexDeformation { Rigid, Wind, Skin, Unsupported };
+
 struct GEMaterial
 {
     std::string m_vertex_shader;
@@ -47,6 +49,15 @@ struct GEMaterial
     }
     // ------------------------------------------------------------------------
     bool isTransparent() const { return m_alphablend || m_additive; }
+
+    GEVertexDeformation getVertexDeformation(bool skinned) const
+    {
+        const auto& shader = skinned ? m_skinning_vertex_shader : m_vertex_shader;
+        if (shader == "spm.vert") return GEVertexDeformation::Rigid;
+        if (shader == "grass.vert") return GEVertexDeformation::Wind;
+        if (shader == "spm_skinning.vert") return GEVertexDeformation::Skin;
+        return GEVertexDeformation::Unsupported;
+    }
 };   // GEMaterial
 
 namespace GEMaterialManager
