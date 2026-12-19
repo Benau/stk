@@ -1,5 +1,5 @@
 // The mip chain of the trace target of the stochastic reflection of
-// GEVulkanSolidReflection (see utils/stochastic_reflection.glsl), levels 1 to
+// GEVulkanSolidReflection (see utils/specular_gi.glsl), levels 1 to
 // 3 from level 0, for the texels of the viewport of a camera (pc.m_rect, in
 // pixels of the g-buffer). A group of 8x8 threads reads an 8x8 tile of level 0
 // (pc.m_origin is the first tile, a multiple of 8), whose 4x4, 2x2 and 1x1
@@ -18,7 +18,7 @@ layout(set = 0, binding = 2) uniform sampler2D u_normal;
 layout(set = 0, binding = 3) uniform sampler2D u_depth;
 
 #include "utils/constants_utils.glsl"
-#include "utils/stochastic_reflection.glsl"
+#include "utils/specular_gi.glsl"
 
 // Older Metal GPUs need a separate texture argument for each writable mip.
 layout(set = 0, binding = 0, rgba16f) uniform readonly image2D u_level0;

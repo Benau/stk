@@ -22,7 +22,7 @@ namespace
 {
 // ----------------------------------------------------------------------------
 // Push constants of solid_reflection_classify.comp (and
-// stochastic_reflection_classify.comp)
+// specular_gi_classify.comp)
 struct ClassifyPushConstants
 {
     int32_t m_rect[4];
@@ -450,7 +450,7 @@ void GEVulkanSolidReflection::dispatchTrace(VkCommandBuffer cmd,
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
         m_trace_pipelines[rt ? TP_RT : TP_SSR]);
     // The count of the groups is after the count of the pixels (the same
-    // offset for the stochastic reflection, the dispatch of its trace)
+    // offset for the specular GI, the dispatch of its trace)
     vkCmdDispatchIndirect(cmd, m_list, sizeof(uint32_t));
 }   // dispatchTrace
 

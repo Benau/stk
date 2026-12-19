@@ -1,5 +1,5 @@
 // Ray traced stochastic reflection of the solid materials
-// (GEVulkanSolidReflection, see utils/stochastic_reflection.glsl), one thread
+// (GEVulkanSolidReflection, see utils/specular_gi.glsl), one thread
 // per glossy texel of the list: samples of the lobe of the specular BRDF are
 // traced in the ray traced scene (GEVulkanRTScene), so they have no history and
 // no screen edges, a ray only misses the sky (the specular IBL which the
@@ -7,7 +7,7 @@
 //
 // The hit is shaded by utils/rt_reflection.glsl (shared with the reflection of
 // the displace materials and solid_reflection_rt.comp). The main is the one of
-// utils/stochastic_reflection.glsl (8 threads trace the rays of a texel).
+// utils/specular_gi.glsl (8 threads trace the rays of a texel).
 //
 // Set 0 is the one of GEVulkanRTScene (acceleration structure, data buffer,
 // geometry buffer, mesh cache), set 1 the camera and the global light, set 2
@@ -52,7 +52,7 @@ layout(set = SOLID_REFLECTION_SET, binding = 0, rgba16f) uniform writeonly
 const uint u_max_rays = 8u;
 
 #include "utils/rt_reflection.glsl"
-#include "utils/stochastic_reflection.glsl"
+#include "utils/specular_gi.glsl"
 
 // ----------------------------------------------------------------------------
 float traceStochasticReflectionRay(StochasticReflectionSurface surface,

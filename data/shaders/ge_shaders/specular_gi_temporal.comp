@@ -1,6 +1,6 @@
 // The temporal filter of the stochastic reflection of
 // GEVulkanStochasticReflection with the frame cache (GEConfig::m_frame_cache,
-// see utils/stochastic_reflection.glsl), one thread per glossy texel of the
+// see utils/specular_gi.glsl), one thread per glossy texel of the
 // list, after the resolve: the resolved trace of this frame (u_current) is
 // mixed with the history of the last frames, which the lighting pass reads
 // (u_resolved) and the next frame mixes again. It's the reprojection and the
@@ -83,7 +83,7 @@ layout(push_constant) uniform PushConstants
 #include "utils/constants_utils.glsl"
 #include "utils/unproject_position.glsl"
 #include "../utils/decodeNormal.frag"
-#include "utils/stochastic_reflection.glsl"
+#include "utils/specular_gi.glsl"
 #include "utils/prev_camera.glsl"
 
 // The camera of every viewport in the last frame (GEVulkanPrevCamera)

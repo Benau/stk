@@ -1,5 +1,5 @@
 // Screen space stochastic reflection of the solid materials
-// (GEVulkanSolidReflection, see utils/stochastic_reflection.glsl), one thread
+// (GEVulkanSolidReflection, see utils/specular_gi.glsl), one thread
 // per glossy texel of the list: samples of the lobe of the specular BRDF are
 // traced over the depth buffer (SOLID_REFLECTION_SSR_FAST) or the HiZ depth,
 // the same traces as solid_reflection_ssr.comp.
@@ -11,7 +11,7 @@
 // hits on another reflective surface fade out, like solid_reflection_ssr.comp)
 // and it's rejected on the sky, on a back face and on the pixel itself (the
 // trace over the depth buffer always ends somewhere, the FFX_SSSR_ValidateHit
-// of FidelityFX SSSR). The main is the one of utils/stochastic_reflection.glsl
+// of FidelityFX SSSR). The main is the one of utils/specular_gi.glsl
 // (8 threads trace the rays of a texel).
 //
 // Set 0 is the one of GEVulkanHiZDepth::getRenderingDescriptorSet() (same
@@ -60,7 +60,7 @@ const uint u_max_rays =
 
 #define SSR_HIZ
 #include "../utils/ssr.glsl"
-#include "utils/stochastic_reflection.glsl"
+#include "utils/specular_gi.glsl"
 
 // ----------------------------------------------------------------------------
 float traceStochasticReflectionRay(StochasticReflectionSurface surface,

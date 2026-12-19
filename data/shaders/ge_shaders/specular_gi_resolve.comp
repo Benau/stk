@@ -1,5 +1,5 @@
 // The spatial resolve of the stochastic reflection of GEVulkanSolidReflection
-// (see utils/stochastic_reflection.glsl), one thread per glossy texel of the
+// (see utils/specular_gi.glsl), one thread per glossy texel of the
 // list: the trace is a few samples of the lobe of the specular BRDF per texel,
 // so it's noisy at the size of its texels, this is the prefilter of the
 // reflection denoiser of FidelityFX SSSR (FidelityFX DNSR,
@@ -18,11 +18,11 @@
 // a Vogel spiral (spread evenly over the disk) rotated by a random angle per
 // texel (another one in every frame with the temporal filter), and a tap far
 // from the texel reads a lower level of the mip chain of the trace (the
-// average of the traced texels around it, stochastic_reflection_mipmap.comp)
+// average of the traced texels around it, specular_gi_mipmap.comp)
 // instead of a single noisy texel. A tap never reads the texels of another
 // viewport of the splitscreen, at any level.
 //
-// With the temporal filter (stochastic_reflection_temporal.comp) the output is
+// With the temporal filter (specular_gi_temporal.comp) the output is
 // the input of it, not the target of the lighting pass.
 //
 // Both targets store the radiance premultiplied by its coverage, so the
@@ -44,7 +44,7 @@ layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D u_resolved;
 #include "utils/constants_utils.glsl"
 #include "utils/unproject_position.glsl"
 #include "../utils/decodeNormal.frag"
-#include "utils/stochastic_reflection.glsl"
+#include "utils/specular_gi.glsl"
 
 // Radius of the disk of the roughest surface which reflects, in texels of a
 // viewport as high as STOCHASTIC_REFLECTION_REFERENCE_HEIGHT

@@ -1,5 +1,5 @@
 // First pass of the stochastic reflection of GEVulkanSolidReflection (see
-// utils/stochastic_reflection.glsl), one thread per texel of the half size
+// utils/specular_gi.glsl), one thread per texel of the half size
 // target which covers the viewport of a camera (pc.m_rect is in pixels of the
 // g-buffer), in 8x8 tiles: the glossy texels of a tile are added to the list
 // together (one atomic of the list for the tile). Same as
@@ -16,7 +16,7 @@ layout(push_constant) uniform PushConstants
 } pc;
 
 #include "utils/constants_utils.glsl"
-#include "utils/stochastic_reflection.glsl"
+#include "utils/specular_gi.glsl"
 
 shared uint s_count;
 shared uint s_first;

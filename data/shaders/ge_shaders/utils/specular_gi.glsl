@@ -1,19 +1,19 @@
 // The stochastic reflection of the glossy solid materials
-// (GEVulkanSolidReflection with GEConfig::m_stochastic_reflection), shared by
+// (GEVulkanSolidReflection with GEConfig::m_specular_gi), shared by
 // its passes. It's the algorithm of FidelityFX SSSR: a rough surface doesn't
 // reflect a single mirror ray, a few samples of the lobe of its specular BRDF
 // (a GGX visible normal distribution) are traced and their radiance is stored
 // raw, the lighting pass applies the split-sum BRDF of the surface to the
 // average once (handlePBRDeferred), like the composite of FidelityFX SSSR. The
 // trace is the screen space one over the depth buffer or the HiZ depth
-// (stochastic_reflection_ssr.comp) or the ray traced one
-// (stochastic_reflection_rt.comp).
+// (specular_gi_ssr.comp) or the ray traced one
+// (specular_gi_rt.comp).
 //
 // FidelityFX traces one ray per pixel and denoises it temporally. Here a
 // texel traces a few rays, so the reflection is usable in a single frame, and
 // the passes are:
 //
-//   classify : stochastic_reflection_classify.comp, the glossy texels of the
+//   classify : specular_gi_classify.comp, the glossy texels of the
 //              half size target are added to a list (one texel is the 2x2
 //              pixels of the g-buffer whose top left pixel, its
 //              representative pixel getStochasticReflectionPixel, is
@@ -25,14 +25,14 @@
 //              summed: a trace is latency bound, a thread which traces its
 //              rays one after another waits for each of them (3 times slower
 //              with the ray traced scene, twice with 400 iterations of HiZ)
-//   mipmap   : stochastic_reflection_mipmap.comp, levels 1 to 3 of the trace
+//   mipmap   : specular_gi_mipmap.comp, levels 1 to 3 of the trace
 //              target, the average of the glossy texels only
-//   resolve  : stochastic_reflection_resolve.comp, the texels of the list
+//   resolve  : specular_gi_resolve.comp, the texels of the list
 //              (one thread each, its own indirect dispatch), the spatial
 //              filter of the trace (the
 //              prefilter of the reflection denoiser of FidelityFX, DNSR),
 //              into the resolved target which the lighting pass reads
-//   temporal : stochastic_reflection_temporal.comp, with the frame cache
+//   temporal : specular_gi_temporal.comp, with the frame cache
 //              (GEConfig::m_frame_cache) only, the texels of the list: the
 //              resolved trace is mixed with the history of the last frames
 //              (the reprojection and the temporal resolve of FidelityFX DNSR,
@@ -230,7 +230,7 @@ vec2 getStochasticReflectionSample(ivec2 texel, uint i, uint rays)
 // perceptualRoughnessToRoughness: the minimum roughness of it keeps the
 // highlights of the lights from being too small, but a lobe of that roughness
 // is a few degrees wide, so a mirror (gloss 1) would reflect a noisy image
-// (its reflection isn't filtered, see stochastic_reflection_resolve.comp)
+// (its reflection isn't filtered, see specular_gi_resolve.comp)
 float getStochasticReflectionAlpha(float perceptual_roughness)
 {
     return perceptual_roughness * perceptual_roughness;

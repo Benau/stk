@@ -191,7 +191,7 @@ public:
     // ------------------------------------------------------------------------
     // The reflection is the stochastic one (GEConfig::m_stochastic_reflection
     // when the FBO was created), the lighting pass upsamples it
-    bool hasStochasticReflection() const;
+    bool hasSpecularGI() const;
     // ------------------------------------------------------------------------
     GEVulkanSolidReflection* getSolidReflection() const
                                            { return m_solid_reflection.get(); }
