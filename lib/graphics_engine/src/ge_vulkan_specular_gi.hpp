@@ -19,8 +19,7 @@ namespace GE
 //             (the average of the traced texels)
 //   resolve  : specular_gi_resolve.comp, the spatial filter of the
 //              trace (the prefilter of FidelityFX DNSR) into the output
-//   temporal : with the frame cache (GEConfig::m_frame_cache, it can be
-//              changed at any time), specular_gi_temporal.comp:
+//   temporal : specular_gi_temporal.comp:
 //              the resolve writes another target, which is mixed with the
 //              history of the last frames into the output (the
 //              reprojection and the temporal resolve of FidelityFX DNSR),
@@ -95,6 +94,7 @@ private:
     // has the same camera with the same rect
     struct ViewportHistory
     {
+        uint64_t m_frame;
         GEVulkanCamera* m_camera;
         std::array<int32_t, 4> m_rect;
         GEVulkanPrevCamera m_prev_camera;
@@ -108,6 +108,9 @@ private:
 
     // The frame of the temporal filter (m_frame of the list, never 0)
     uint32_t m_frame;
+
+    // Capacity of the glossy list, zero when SSR surface history is disabled.
+    uint32_t m_ssr_texels;
 
     // The history which this frame reads (the index of m_temporal_sets)
     unsigned m_history_index;
@@ -127,7 +130,8 @@ private:
     // The set (m_layout and m_set): the level 0 of the trace instead of the
     // output, the list, the normal, the depth, the levels of the trace, the
     // trace (sampled) and the output, see SpecularGIBinding
-    void createDescriptor(GEVulkanAttachmentTexture* depth,
+    void createDescriptor(GEVulkanAttachmentTexture* color,
+                          GEVulkanAttachmentTexture* depth,
                           GEVulkanAttachmentTexture* normal);
     // ------------------------------------------------------------------------
     // The trace target, half of the size of the FBO, with its views
@@ -137,7 +141,8 @@ private:
     void createTemporalDescriptors(
                                  const irr::core::dimension2d<irr::u32>& size);
     // ------------------------------------------------------------------------
-    void createPipelines();
+    void createPipelines(bool surfel_gi);
+    VkDeviceSize getTraceDispatchOffset(bool rt) const override;
     // ------------------------------------------------------------------------
     // Clears the levels of an image to 0 (it's in the general layout)
     void clearImage(VkCommandBuffer cmd, VkImage image, unsigned levels);
@@ -170,9 +175,10 @@ public:
     // ------------------------------------------------------------------------
     GEVulkanSpecularGI(GEVulkanDriver* vk,
                                  const irr::core::dimension2d<irr::u32>& size,
+                                 GEVulkanAttachmentTexture* color,
                                  GEVulkanAttachmentTexture* depth,
                                  GEVulkanAttachmentTexture* normal, bool ssr,
-                                 bool rt);
+                                 bool rt, bool surfel_gi);
     // ------------------------------------------------------------------------
     ~GEVulkanSpecularGI();
     // ------------------------------------------------------------------------

@@ -351,8 +351,8 @@ GEVulkanDeferredFBOSplit::GEVulkanDeferredFBOSplit(GEVulkanDriver* vk,
             if (getGEConfig()->m_stochastic_reflection)
             {
                 m_solid_reflection.reset(new GEVulkanSpecularGI(vk,
-                    getSize(), m_depth_texture, m_attachments[GVDFT_NORMAL],
-                    m_solid_ssr, solid_rt));
+                    getSize(), m_attachments[GVDFT_COLOR], m_depth_texture, m_attachments[GVDFT_NORMAL],
+                    m_solid_ssr, solid_rt, hasSurfelGI()));
             }
             else
             {
@@ -1016,6 +1016,11 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
         }
         vkCmdEndRenderPass(cmd);
     }
+
+    // 3b. Screen-space indirect diffuse light from the lit HDR buffer. It is
+    // generated outside the render pass and consumed by tonemapping.
+    if (m_ssao)
+        m_ssao->renderIndirect(cmd, p, hasSurfelGI() && hasSpecularGI());
 
     // 4. bloom of the finished hdr (compute shaders only)
     const bool has_bloom = m_bloom && m_bloom->render(cmd, p);

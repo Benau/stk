@@ -50,8 +50,15 @@ const unsigned g_specular_gi_levels = 4;
 // padding, before the texels of the list of the specular GI, and the
 // threads which trace a texel (SPECULAR_GI_THREADS), see
 // utils/specular_gi.glsl
-const unsigned g_specular_gi_list_header = 8;
-const uint32_t g_specular_gi_threads = 8;
+struct SpecularGIListHeader
+{
+    uint32_t m_dispatch[8];
+    float m_previous_projection_view[16];
+    uint32_t m_read_surface;
+    uint32_t m_write_surface;
+};
+static_assert(sizeof(SpecularGIListHeader) == 104, "SpecularGIList layout");
+const uint32_t g_specular_gi_threads = 4;
 const VkDeviceSize g_specular_gi_trace_dispatch = sizeof(uint32_t);
 const VkDeviceSize g_specular_gi_resolve_dispatch = 4 * sizeof(uint32_t);
 
@@ -70,6 +77,7 @@ enum SpecularGIBinding : unsigned
     SB_RAY_LENGTH,
     SB_TRACE_LEVEL_2,
     SB_TRACE_LEVEL_3,
+    SB_COLOR,
     SB_COUNT
 };
 
@@ -91,9 +99,10 @@ enum TemporalBinding : unsigned
 // ----------------------------------------------------------------------------
 GEVulkanSpecularGI::GEVulkanSpecularGI(GEVulkanDriver* vk,
                                    const irr::core::dimension2d<irr::u32>& size,
+                                   GEVulkanAttachmentTexture* color,
                                    GEVulkanAttachmentTexture* depth,
                                    GEVulkanAttachmentTexture* normal, bool ssr,
-                                   bool rt)
+                                   bool rt, bool surfel_gi)
                             : GEVulkanSolidReflection(vk, size, ssr, rt),
                               m_trace_image(VK_NULL_HANDLE),
                               m_trace_memory(VK_NULL_HANDLE),
@@ -109,7 +118,7 @@ GEVulkanSpecularGI::GEVulkanSpecularGI(GEVulkanDriver* vk,
                               m_resolve_layout(VK_NULL_HANDLE),
                               m_resolve_pipeline(VK_NULL_HANDLE),
                               m_temporal_pipeline_layout(VK_NULL_HANDLE),
-                              m_temporal_pipeline(VK_NULL_HANDLE), m_frame(0),
+                              m_temporal_pipeline(VK_NULL_HANDLE), m_frame(0), m_ssr_texels(0),
                               m_history_index(0), m_temporal(true),
                               m_viewport_index(0), m_viewport_history(false)
 {
@@ -159,12 +168,24 @@ GEVulkanSpecularGI::GEVulkanSpecularGI(GEVulkanDriver* vk,
             clearImage(cmd, image->getImage(), 1);
         clearImage(cmd, m_trace_image, m_trace_levels);
         GEVulkanCommandLoader::endSingleTimeCommands(cmd);
-        // The header and every texel of the half size target
-        createList(half, g_specular_gi_list_header);
-        createDescriptor(depth, normal);
+        // The compact glossy list is followed by two full-resolution hit
+        // surfaces when the FBO supports SSR. Each half-size tile has four pixels.
+        m_ssr_texels = ssr ? half.Width * half.Height : 0;
+        const VkDeviceSize header_words =
+            sizeof(SpecularGIListHeader) / sizeof(uint32_t);
+        const VkDeviceSize list_words = header_words +
+            VkDeviceSize(half.Width) * half.Height;
+        const VkDeviceSize surface_words =
+            VkDeviceSize(m_ssr_texels) * 8;
+        if (m_ssr_texels != 0 &&
+            list_words + surface_words >
+                m_vk->getPhysicalDeviceProperties().limits.maxStorageBufferRange /
+                sizeof(uint32_t))
+            m_ssr_texels = 0;
+        createList(half, unsigned(header_words), m_ssr_texels != 0 ? 9 : 1);
+        createDescriptor(color, depth, normal);
         createTemporalDescriptors(half);
-        createClassifyPipeline("specular_gi_classify.comp");
-        createPipelines();
+        createPipelines(surfel_gi);
     }
     catch (...)
     {
@@ -353,6 +374,7 @@ std::vector<std::pair<uint32_t, VkDescriptorType> >
 
 // ----------------------------------------------------------------------------
 void GEVulkanSpecularGI::createDescriptor(
+                                              GEVulkanAttachmentTexture* color,
                                               GEVulkanAttachmentTexture* depth,
                                               GEVulkanAttachmentTexture* normal)
 {
@@ -367,6 +389,7 @@ void GEVulkanSpecularGI::createDescriptor(
     }
     bindings[SB_TRACE].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     bindings[SB_LIST].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[SB_COLOR].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[SB_NORMAL].descriptorType =
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[SB_DEPTH].descriptorType =
@@ -395,7 +418,7 @@ void GEVulkanSpecularGI::createDescriptor(
     pool_sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     pool_sizes[1].descriptorCount = 2;
     pool_sizes[2].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    pool_sizes[2].descriptorCount = 3 * 2;
+    pool_sizes[2].descriptorCount = 4 * 2;
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool_info.maxSets = 2;
@@ -432,6 +455,8 @@ void GEVulkanSpecularGI::createDescriptor(
     normal_info.sampler = m_vk->getSampler(GVS_NEAREST);
     normal_info.imageView = (VkImageView)normal->getTextureHandler();
     normal_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkDescriptorImageInfo color_info = normal_info;
+    color_info.imageView = (VkImageView)color->getTextureHandler();
     VkDescriptorImageInfo depth_info = {};
     depth_info.sampler = m_vk->getSampler(GVS_NEAREST);
     depth_info.imageView = (VkImageView)depth->getTextureHandler();
@@ -465,7 +490,7 @@ void GEVulkanSpecularGI::createDescriptor(
         {{
             &level_infos[0], NULL, &normal_info, &depth_info, &level_infos[1],
             &sampled_info, &resolved_infos[set], &ray_length_info,
-            &level_infos[2], &level_infos[3]
+            &level_infos[2], &level_infos[3], &color_info
         }};
         std::array<VkWriteDescriptorSet, SB_COUNT> writes = {};
         for (unsigned i = 0; i < writes.size(); i++)
@@ -591,8 +616,14 @@ void GEVulkanSpecularGI::createTemporalDescriptors(
 }   // createTemporalDescriptors
 
 // ----------------------------------------------------------------------------
-void GEVulkanSpecularGI::createPipelines()
+void GEVulkanSpecularGI::createPipelines(bool surfel_gi)
 {
+    const uint32_t values[] = { getSolidReflection(), surfel_gi ? 1u : 0u };
+    const VkSpecializationMapEntry entries[] = {
+        { 3, 0, sizeof(uint32_t) }, { 16, sizeof(uint32_t), sizeof(uint32_t) }
+    };
+    const VkSpecializationInfo constants = { 2, entries, sizeof(values), values };
+    createClassifyPipeline("specular_gi_classify.comp", &constants);
     // The resolve has the camera of the viewport, the same layout as every
     // draw call
     if (m_data_layout == VK_NULL_HANDLE)
@@ -638,6 +669,7 @@ void GEVulkanSpecularGI::createPipelines()
         pipeline_info.stage.module =
             GEVulkanShaderManager::getShader(shaders[i]);
         pipeline_info.stage.pName = "main";
+        pipeline_info.stage.pSpecializationInfo = &constants;
         pipeline_info.layout = *layouts[i];
         if (vkCreateComputePipelines(m_vk->getDevice(),
             m_vk->getPipelineCache(), 1, &pipeline_info, NULL, pipelines[i]) !=
@@ -648,6 +680,11 @@ void GEVulkanSpecularGI::createPipelines()
         }
     }
 }   // createPipelines
+
+VkDeviceSize GEVulkanSpecularGI::getTraceDispatchOffset(bool rt) const
+{
+    return rt ? g_specular_gi_trace_dispatch : g_specular_gi_resolve_dispatch;
+}
 
 // ----------------------------------------------------------------------------
 void GEVulkanSpecularGI::finishTrace(VkCommandBuffer cmd,
@@ -726,6 +763,7 @@ void GEVulkanSpecularGI::finishTrace(VkCommandBuffer cmd,
     // The next frame reads the history of the viewport with its camera of
     // this frame
     ViewportHistory history;
+    history.m_frame = m_vk->getFrameNumber();
     history.m_camera = cam;
     history.m_rect = rect;
     history.m_prev_camera.set(cam->getUBOData());
@@ -746,7 +784,7 @@ void GEVulkanSpecularGI::resetList(VkCommandBuffer cmd, bool first,
         VkMemoryBarrier barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
-            VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+            VK_ACCESS_SHADER_WRITE_BIT;
         barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
             VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -767,6 +805,7 @@ void GEVulkanSpecularGI::resetList(VkCommandBuffer cmd, bool first,
         m_prev_viewports.swap(m_viewports);
         m_viewports.clear();
         m_viewport_index = 0;
+        m_temporal = true;
         if (m_temporal)
         {
             // Never 0 (no temporal filter)
@@ -783,14 +822,23 @@ void GEVulkanSpecularGI::resetList(VkCommandBuffer cmd, bool first,
     // The history of the viewport is the one of its camera in the last frame,
     // if it had the same rect (with as many viewports, the one which was
     // filtered at the same index)
+    SpecularGIListHeader header = {};
+    header.m_dispatch[2] = g_specular_gi_threads;
+    header.m_dispatch[3] = header.m_dispatch[5] = header.m_dispatch[6] = 1;
+    header.m_dispatch[7] = m_temporal ? m_frame : 0;
+    header.m_write_surface = m_ssr_texels * (1 + 4 * (1 - m_history_index));
     m_viewport_history = false;
     if (m_temporal && m_viewport_index < g_specular_gi_max_viewports)
     {
         for (const ViewportHistory& prev : m_prev_viewports)
         {
-            if (prev.m_camera != cam || prev.m_rect != vp.m_rect)
+            if (prev.m_frame + 1 != m_vk->getFrameNumber() ||
+                prev.m_camera != cam || prev.m_rect != vp.m_rect)
                 continue;
             m_viewport_history = true;
+            header.m_read_surface = m_ssr_texels * (1 + 4 * m_history_index);
+            std::copy_n(prev.m_prev_camera.m_projection_view_matrix, 16,
+                header.m_previous_projection_view);
             vkCmdUpdateBuffer(cmd, m_prev_camera_buffer,
                 sizeof(GEVulkanPrevCamera) * m_viewport_index,
                 sizeof(GEVulkanPrevCamera), &prev.m_prev_camera);
@@ -800,9 +848,7 @@ void GEVulkanSpecularGI::resetList(VkCommandBuffer cmd, bool first,
     // No texel and no group of the dispatches (x), the trace has the threads
     // of a texel in y, see utils/specular_gi.glsl, and the frame of
     // the temporal filter
-    const std::array<uint32_t, g_specular_gi_list_header> header =
-        {{ 0, 0, g_specular_gi_threads, 1, 0, 1, 1, m_temporal ? m_frame : 0 }};
-    vkCmdUpdateBuffer(cmd, m_list, 0, sizeof(header), header.data());
+    vkCmdUpdateBuffer(cmd, m_list, 0, sizeof(header), &header);
 }   // resetList
 
 }

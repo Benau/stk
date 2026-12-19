@@ -142,15 +142,20 @@ protected:
     // The list of the glossy pixels (or texels): the header (uints) and the
     // pixels of a size, one viewport at a time uses it
     void createList(const irr::core::dimension2d<irr::u32>& size,
-                    unsigned header);
+                    unsigned header, unsigned words_per_texel = 1);
     // ------------------------------------------------------------------------
-    void createClassifyPipeline(const char* shader);
+    void createClassifyPipeline(const char* shader,
+                                const VkSpecializationInfo* constants = NULL);
     // ------------------------------------------------------------------------
     // The shader of the trace of the ray traced scene or of the screen space
     // one
     virtual const char* getTraceShader(bool rt) const
     {
         return rt ? "solid_reflection_rt.comp" : "solid_reflection_ssr.comp";
+    }
+    virtual VkDeviceSize getTraceDispatchOffset(bool) const
+    {
+        return sizeof(uint32_t);
     }
     // ------------------------------------------------------------------------
     // Empties the list before the classify of a viewport (first is the first
