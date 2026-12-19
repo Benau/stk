@@ -252,6 +252,7 @@ private:
         {
             // Same as the absolute transformation of the node
             float m_world[16];
+            float m_rotation[4];
             // The first joint matrix of the node in m_skinning_data
             int m_skinning_offset;
         };
@@ -384,7 +385,6 @@ private:
     // changes
     struct GrassBLAS
     {
-        uint32_t m_id;
         // The baked fields (offsets in the mesh cache, shading type and flags)
         // of each geometry
         std::vector<GERTGeometry> m_infos;
@@ -411,7 +411,6 @@ private:
         // ------------------------------------------------------------------
         GrassBLAS()
         {
-            m_id = 0;
             m_scratch_size = 0;
             m_allocation = VK_NULL_HANDLE;
             m_blas_buffer = VK_NULL_HANDLE;
@@ -425,8 +424,6 @@ private:
     };
 
     std::map<MeshKey, std::unique_ptr<GrassBLAS> > m_grass_blas;
-
-    uint32_t m_grass_next_id;
 
     // Compute pipeline of grass_rt.comp, it uses the descriptor sets and the
     // pipeline layout of the skin one (see createGrassPipeline)

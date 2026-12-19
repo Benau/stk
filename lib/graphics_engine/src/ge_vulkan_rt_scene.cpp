@@ -133,8 +133,7 @@ void collectNode(irr::scene::ISceneNode* node, std::vector<RTSource>& sources,
                     i >= node->getMaterialCount())
                     continue;
                 GESPMBuffer* buffer = static_cast<GESPMBuffer*>(b);
-                if ((skinning_node && buffer->hasSkinning()) ||
-                    buffer->isDynamic() ||
+                if (buffer->isDynamic() ||
                     buffer->getVertexCount() == 0 ||
                     buffer->getIndexCount() < 3)
                     continue;
@@ -142,9 +141,9 @@ void collectNode(irr::scene::ISceneNode* node, std::vector<RTSource>& sources,
                 const std::shared_ptr<GERenderInfo>& ri = m.getRenderInfo();
                 if (!ri || ri->getRayTracingType() != GRTT_STATIC)
                     continue;
-                static irr::video::E_MATERIAL_TYPE grass_type =
-                    GEMaterialManager::getIrrMaterialType("grass");
-                if (node->getMaterialType(i) == grass_type)
+                const auto* material = GEMaterialManager::getMaterial(node->getMaterialType(i));
+                if (!material || material->getVertexDeformation(skinning_node && buffer->hasSkinning()) !=
+                    GEVertexDeformation::Rigid)
                     continue;
                 uint32_t type = 0;
                 if (!getShadingType(node->getMaterialType(i), &type))
@@ -210,22 +209,19 @@ void collectDynamicNode(irr::scene::ISceneNode* node,
         if (mesh)
         {
             bool refreshed = false;
-            static irr::video::E_MATERIAL_TYPE grass_type =
-                GEMaterialManager::getIrrMaterialType("grass");
             DynamicSource source;
             source.m_node = node;
             source.m_mesh = mesh;
             source.m_buffer_mask = 0;
             DynamicSource grass_source = source;
-            for (unsigned i = 0; i < mesh->getMeshBufferCount() && i < 64; i++)
+            for (unsigned i = 0; i < mesh->getMeshBufferCount(); i++)
             {
                 irr::scene::IMeshBuffer* b = mesh->getMeshBuffer(i);
                 if (b->getVertexType() != irr::video::EVT_SKINNED_MESH ||
                     i >= node->getMaterialCount())
                     continue;
                 GESPMBuffer* buffer = static_cast<GESPMBuffer*>(b);
-                if ((skinning_node && buffer->hasSkinning()) ||
-                    buffer->isDynamic() ||
+                if (buffer->isDynamic() ||
                     buffer->getVertexCount() == 0 ||
                     buffer->getIndexCount() < 3)
                     continue;
@@ -233,18 +229,30 @@ void collectDynamicNode(irr::scene::ISceneNode* node,
                     node->getMaterial(i).getRenderInfo();
                 if (!ri || ri->getRayTracingType() == GRTT_NONE)
                     continue;
-                const bool is_grass = node->getMaterialType(i) == grass_type;
-                if (!is_grass && ri->getRayTracingType() != GRTT_DYNAMIC)
+                const auto mt = node->getMaterialType(i);
+                const auto* material = GEMaterialManager::getMaterial(mt);
+                if (!material)
+                    continue;
+                const auto deformation = material->getVertexDeformation(skinning_node && buffer->hasSkinning());
+                if (deformation == GEVertexDeformation::Unsupported ||
+                    (deformation != GEVertexDeformation::Wind && ri->getRayTracingType() != GRTT_DYNAMIC) ||
+                    (deformation != GEVertexDeformation::Skin && i >= 64))
                     continue;
                 uint32_t type = 0;
-                if (!getShadingType(node->getMaterialType(i), &type))
+                if (!getShadingType(mt, &type))
                     continue;
                 if (!refreshed)
                 {
                     node->refreshTextureDescriptorID();
                     refreshed = true;
                 }
-                DynamicSource& target = is_grass ? grass_source : source;
+                if (deformation == GEVertexDeformation::Skin)
+                {
+                    if (!static_cast<GESPM*>(mesh)->isStatic())
+                        skins.push_back({ node, buffer, i, type });
+                    continue;
+                }
+                DynamicSource& target = deformation == GEVertexDeformation::Wind ? grass_source : source;
                 target.m_buffer_mask |= (uint64_t)1 << i;
                 target.m_buffers.push_back(i);
                 target.m_shading_types.push_back(type);
@@ -253,41 +261,6 @@ void collectDynamicNode(irr::scene::ISceneNode* node,
                 sources.push_back(source);
             if (!grass_source.m_buffers.empty())
                 grass.push_back(grass_source);
-        }
-    }
-    if (node->getType() == irr::scene::ESNT_ANIMATED_MESH)
-    {
-        irr::scene::IMesh* mesh =
-            static_cast<GEVulkanAnimatedMeshSceneNode*>(node)->getMesh();
-        if (mesh && !static_cast<GESPM*>(mesh)->isStatic())
-        {
-            bool refreshed = false;
-            for (unsigned i = 0; i < mesh->getMeshBufferCount(); i++)
-            {
-                irr::scene::IMeshBuffer* b = mesh->getMeshBuffer(i);
-                if (b->getVertexType() != irr::video::EVT_SKINNED_MESH ||
-                    i >= node->getMaterialCount())
-                    continue;
-                GESPMBuffer* buffer = static_cast<GESPMBuffer*>(b);
-                if (!buffer->hasSkinning())
-                    continue;
-                const std::shared_ptr<GERenderInfo>& ri =
-                    node->getMaterial(i).getRenderInfo();
-                if (!ri || ri->getRayTracingType() != GRTT_DYNAMIC)
-                    continue;
-                if (buffer->isDynamic() || buffer->getVertexCount() == 0 ||
-                    buffer->getIndexCount() < 3)
-                    continue;
-                uint32_t type = 0;
-                if (!getShadingType(node->getMaterialType(i), &type))
-                    continue;
-                if (!refreshed)
-                {
-                    node->refreshTextureDescriptorID();
-                    refreshed = true;
-                }
-                skins.push_back({ node, buffer, i, type });
-            }
         }
     }
     const irr::core::array<irr::scene::ISceneNode*>& children =
@@ -351,6 +324,72 @@ void setSurfelGIMaterialFootprint(GERTGeometry& info, const GESPMBuffer& buffer)
     }
 }
 
+irr::core::matrix4 getDrawTransform(irr::scene::ISceneNode* node)
+{
+    irr::core::matrix4 world;
+    node->getAbsoluteRotation().getMatrix_transposed(world);
+    const auto& scale = node->getAbsoluteScale();
+    for (unsigned row = 0; row < 3; ++row)
+    {
+        world[row] *= scale.X;
+        world[4 + row] *= scale.Y;
+        world[8 + row] *= scale.Z;
+    }
+    world.setTranslation(node->getAbsolutePosition());
+    return world;
+}
+
+bool isGroundGrassBuffer(const GESPMBuffer& buffer)
+{
+    const auto extent = buffer.getBoundingBox().getExtent();
+    if (extent.Y <= 3.0f)
+        return true;
+    // Track-wide merged roadside grass strips (e.g. baked across a hilly track)
+    // have large horizontal span with short, predominantly vertical blade cards,
+    // unlike individual tall tree canopies.
+    if (std::max(extent.X, extent.Z) <= 30.0f)
+        return false;
+    const auto* vertices = static_cast<const irr::video::S3DVertexSkinnedMesh*>(buffer.getVertices());
+    const auto* indices = buffer.getIndices();
+    double vertical_area = 0.0;
+    double total_area = 0.0;
+    float max_tri_height = 0.0f;
+    for (uint32_t i = 0; i + 2 < buffer.getIndexCount(); i += 3)
+    {
+        if (std::max({indices[i], indices[i + 1], indices[i + 2]}) >= buffer.getVertexCount())
+            continue;
+        const auto& p0 = vertices[indices[i]].m_position;
+        const auto& p1 = vertices[indices[i + 1]].m_position;
+        const auto& p2 = vertices[indices[i + 2]].m_position;
+        const auto cross = (p1 - p0).crossProduct(p2 - p0);
+        const double area = cross.getLength();
+        if (!(area > 0.0))
+            continue;
+        const float tri_h = std::max({p0.Y, p1.Y, p2.Y}) - std::min({p0.Y, p1.Y, p2.Y});
+        max_tri_height = std::max(max_tri_height, tri_h);
+        total_area += area;
+        if (std::abs(cross.Y) <= 0.5 * area)
+            vertical_area += area;
+    }
+    return total_area > 0.0 && max_tri_height <= 3.0f && vertical_area >= 0.65 * total_area;
+}
+
+void setSurfelTransform(GERTGeometry& info, irr::scene::ISceneNode* node, const void* mesh,
+                        unsigned part, const VkTransformMatrixKHR& transform,
+                        const irr::core::aabbox3df& world_bounds)
+{
+    uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(node)) * 0x9e3779b97f4a7c15ULL ^
+        uint64_t(reinterpret_cast<uintptr_t>(mesh)) ^ (uint64_t(part) << 32);
+    key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    info.m_owner = uint32_t(key ^ (key >> 32)) | 1u;
+    memcpy(info.m_transform, transform.matrix, sizeof(info.m_transform));
+    memcpy(info.m_draw_rotation, &node->getAbsoluteRotation(), sizeof(info.m_draw_rotation));
+    world_bounds.MinEdge.getAs3Values(info.m_bounds_min);
+    info.m_bounds_min[3] = 1.0f;
+    world_bounds.MaxEdge.getAs3Values(info.m_bounds_max);
+    info.m_bounds_max[3] = 0.0f;
+}
+
 void setDynamicMaterial(GERTGeometry& info, irr::scene::ISceneNode* node,
                         unsigned material_index)
 {
@@ -385,7 +424,6 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     m_frame_counter = 0;
     m_warned_dynamic_limit = false;
     m_built_alphatest = false;
-    m_grass_next_id = 0;
     m_grass_pipeline = VK_NULL_HANDLE;
     m_grass_pipeline_failed = false;
     m_skin_layout = VK_NULL_HANDLE;
@@ -1161,7 +1199,6 @@ GEVulkanRTScene::GrassBLAS* GEVulkanRTScene::getGrassBLAS(
     // tried every frame, it's destroyed when it's not used anymore
     std::unique_ptr<GrassBLAS> blas(new GrassBLAS());
     GrassBLAS* ret = blas.get();
-    ret->m_id = ++m_grass_next_id;
     ret->m_last_used_frame = m_frame_counter;
     m_grass_blas[key] = std::move(blas);
     if (!createGrassPipeline() || m_skin_block == VK_NULL_HANDLE)
@@ -1204,12 +1241,13 @@ GEVulkanRTScene::GrassBLAS* GEVulkanRTScene::getGrassBLAS(
         info.m_index_offset = (uint32_t)(mesh_cache->getIBOOffset() /
             sizeof(uint16_t) + buffer->getIBOOffset());
         info.m_shading_type = GRTST_GRASS;
-        info.m_flags = GRTGF_CACHE_VERTEX | GRTGF_CACHE_INDEX;
+        info.m_flags = GRTGF_CACHE_VERTEX | GRTGF_CACHE_INDEX |
+            (isGroundGrassBuffer(*buffer) ? GRTGF_GROUND_GRASS : 0u);
+        info.m_deformed_position_word = uint32_t((base_offset + out_prefix) / sizeof(uint32_t));
         ret->m_infos.push_back(info);
         ret->m_source_words.push_back((uint32_t)(buffer->getVBOOffset() *
             sizeof(GERTVertex) / sizeof(uint32_t)));
-        ret->m_dst_words.push_back((uint32_t)((base_offset + out_prefix) /
-            sizeof(uint32_t)));
+        ret->m_dst_words.push_back(info.m_deformed_position_word);
         ret->m_vertex_counts.push_back(vertex_count);
 
         VkAccelerationStructureGeometryKHR geometry = {};
@@ -1220,7 +1258,7 @@ GEVulkanRTScene::GrassBLAS* GEVulkanRTScene::getGrassBLAS(
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         geometry.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
         geometry.geometry.triangles.vertexData.deviceAddress = data_address +
-            base_offset + out_prefix;
+            VkDeviceSize(info.m_deformed_position_word) * sizeof(uint32_t);
         geometry.geometry.triangles.vertexStride = position_pitch;
         geometry.geometry.triangles.maxVertex = vertex_count - 1;
         geometry.geometry.triangles.indexType = VK_INDEX_TYPE_UINT16;
@@ -1355,7 +1393,7 @@ bool GEVulkanRTScene::createSkinPipeline()
     push_constant.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     push_constant.offset = 0;
     // mat4 and 5 words (see skin_rt.comp)
-    push_constant.size = sizeof(float) * 16 + sizeof(uint32_t) * 5;
+    push_constant.size = sizeof(float) * 20 + sizeof(uint32_t) * 5;
     VkPipelineLayoutCreateInfo pipeline_layout_info = {};
     pipeline_layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pipeline_layout_info.setLayoutCount = 1;
@@ -1687,7 +1725,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
 
         // Row major 3x4 of the column major 4x4 of the node
         irr::scene::ISceneNode* node = s.m_node;
-        const irr::core::matrix4& abs = node->getAbsoluteTransformation();
+        const auto abs = getDrawTransform(node);
         VkAccelerationStructureInstanceKHR instance = {};
         for (unsigned r = 0; r < 3; r++)
         {
@@ -1697,23 +1735,23 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
         instance.instanceCustomIndex = (uint32_t)geometry_count;
         instance.mask = GRTIM_DYNAMIC;
         instance.instanceShaderBindingTableRecordOffset = 0;
-        instance.flags = 0;
+        instance.flags = VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
         instance.accelerationStructureReference = blas->m_address;
         instances[instance_count++] = instance;
 
+        const auto world_bounds = node->getTransformedBoundingBox();
         for (unsigned g = 0; g < blas->m_infos.size(); g++)
         {
             GERTGeometry info = blas->m_infos[g];
             setDynamicMaterial(info, node, s.m_buffers[g]);
+            setSurfelTransform(info, node, s.m_mesh, s.m_buffers[g], instance.transform, world_bounds);
             mapped_addr[geometry_count++] = info;
         }
     }
 
     // The grass, every node is an instance of the BLAS of its mesh (the wind is
     // applied to its vertices in the model space once for all the nodes, see
-    // grass_rt.comp). The geometries of the nodes with the same mesh and the
-    // same material are shared, only a mesh which has a node is updated
-    std::map<std::vector<uint32_t>, uint32_t> grass_geometries;
+    // grass_rt.comp).
     for (DynamicSource& s : grass_sources)
     {
         GrassBLAS* blas = getGrassBLAS(s.m_mesh, s.m_buffer_mask, s.m_buffers,
@@ -1731,44 +1769,34 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
             break;
         }
         irr::scene::ISceneNode* node = s.m_node;
-        std::vector<GERTGeometry> infos;
-        std::vector<uint32_t> geometry_key;
-        geometry_key.push_back(blas->m_id);
+        if (geometry_count - static_count + blas->m_infos.size() >
+            MAX_DYNAMIC_GEOMETRIES)
+        {
+            if (!m_warned_dynamic_limit)
+            {
+                m_warned_dynamic_limit = true;
+                GE::logMessage(GLL_WARNING, "GEVulkanRTScene: too many "
+                    "grass geometries, the other ones are not traced");
+            }
+            break;
+        }
+        // Row major 3x4 of the column major 4x4 of the node
+        const auto abs = getDrawTransform(node);
+        VkAccelerationStructureInstanceKHR instance = {};
+        for (unsigned r = 0; r < 3; r++)
+        {
+            for (unsigned c = 0; c < 4; c++)
+                instance.transform.matrix[r][c] = abs[c * 4 + r];
+        }
+        const auto world_bounds = node->getTransformedBoundingBox();
+        uint32_t first_geometry = (uint32_t)geometry_count;
         for (unsigned g = 0; g < blas->m_infos.size(); g++)
         {
             GERTGeometry info = blas->m_infos[g];
             setDynamicMaterial(info, node, s.m_buffers[g]);
-            infos.push_back(info);
-            uint32_t hue_bits, shift_x_bits, shift_y_bits;
-            memcpy(&hue_bits, &info.m_hue, sizeof(uint32_t));
-            memcpy(&shift_x_bits, &info.m_uv_shift[0], sizeof(uint32_t));
-            memcpy(&shift_y_bits, &info.m_uv_shift[1], sizeof(uint32_t));
-            geometry_key.push_back(info.m_material_id);
-            geometry_key.push_back(hue_bits);
-            geometry_key.push_back(shift_x_bits);
-            geometry_key.push_back(shift_y_bits);
-        }
-        uint32_t first_geometry = 0;
-        auto found = grass_geometries.find(geometry_key);
-        if (found != grass_geometries.end())
-            first_geometry = found->second;
-        else
-        {
-            if (geometry_count - static_count + infos.size() >
-                MAX_DYNAMIC_GEOMETRIES)
-            {
-                if (!m_warned_dynamic_limit)
-                {
-                    m_warned_dynamic_limit = true;
-                    GE::logMessage(GLL_WARNING, "GEVulkanRTScene: too many "
-                        "grass geometries, the other ones are not traced");
-                }
-                break;
-            }
-            first_geometry = (uint32_t)geometry_count;
-            for (const GERTGeometry& info : infos)
-                mapped_addr[geometry_count++] = info;
-            grass_geometries[geometry_key] = first_geometry;
+            setSurfelTransform(info, node, s.m_mesh, s.m_buffers[g],
+                instance.transform, world_bounds);
+            mapped_addr[geometry_count++] = info;
         }
         blas->m_last_used_frame = m_frame_counter;
         if (blas->m_listed_frame != m_frame_counter)
@@ -1777,18 +1805,10 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
             t.m_grass_updates.push_back(blas);
         }
 
-        // Row major 3x4 of the column major 4x4 of the node
-        const irr::core::matrix4& abs = node->getAbsoluteTransformation();
-        VkAccelerationStructureInstanceKHR instance = {};
-        for (unsigned r = 0; r < 3; r++)
-        {
-            for (unsigned c = 0; c < 4; c++)
-                instance.transform.matrix[r][c] = abs[c * 4 + r];
-        }
         instance.instanceCustomIndex = first_geometry;
         instance.mask = GRTIM_DYNAMIC;
         instance.instanceShaderBindingTableRecordOffset = 0;
-        instance.flags = 0;
+        instance.flags = VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
         instance.accelerationStructureReference = blas->m_address;
         instances[instance_count++] = instance;
     }
@@ -1833,6 +1853,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
             irr::core::matrix4* matrices = (irr::core::matrix4*)
                 m_skinning_data->getMappedAddr()[buffer_idx];
             unsigned matrix_count = 1;
+            irr::core::matrix4 draw_world;
             bool matrices_ok = true;
             std::vector<TopLevel::SkinDispatch> dispatches;
             // The vertices are baked relative to this origin, with the
@@ -1876,12 +1897,14 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                     }
                     last_node = s.m_node;
                     last_offset = (int)matrix_count;
-                    node->getSkinningMatrices(matrices + matrix_count);
+                    draw_world = getDrawTransform(node);
+                    if (joint_count != 0)
+                        node->getSkinningMatrices(matrices + matrix_count);
                     matrix_count += joint_count;
                 }
                 TopLevel::SkinDispatch dispatch;
-                memcpy(dispatch.m_world, s.m_node->getAbsoluteTransformation()
-                    .pointer(), sizeof(dispatch.m_world));
+                memcpy(dispatch.m_world, draw_world.pointer(), sizeof(dispatch.m_world));
+                memcpy(dispatch.m_rotation, &s.m_node->getAbsoluteRotation(), sizeof(dispatch.m_rotation));
                 // Column major, the translation is the last column
                 dispatch.m_world[12] -= skin_origin.X;
                 dispatch.m_world[13] -= skin_origin.Y;
@@ -1890,11 +1913,9 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                 dispatches.push_back(dispatch);
             }
             if (matrix_count > 1)
-            {
                 vmaFlushAllocation(allocator,
                     m_skinning_data->getHostMemory()[buffer_idx], 0,
                     matrix_count * sizeof(irr::core::matrix4));
-            }
             if (!matrices_ok)
             {
                 GE::logMessage(GLL_WARNING, "GEVulkanRTScene: too many "
@@ -1917,14 +1938,19 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                 instance.instanceCustomIndex = (uint32_t)geometry_count;
                 instance.mask = GRTIM_DYNAMIC;
                 instance.instanceShaderBindingTableRecordOffset = 0;
-                instance.flags = 0;
+                instance.flags = VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
                 instance.accelerationStructureReference = m_skin_set->m_address;
                 instances[instance_count++] = instance;
+                irr::core::aabbox3df world_bounds;
                 for (unsigned g = 0; g < skins.size(); g++)
                 {
+                    if (g == 0 || skins[g].m_node != skins[g - 1].m_node)
+                        world_bounds = skins[g].m_node->getTransformedBoundingBox();
                     GERTGeometry info = m_skin_set->m_infos[g];
                     setDynamicMaterial(info, skins[g].m_node,
                         skins[g].m_material_index);
+                    setSurfelTransform(info, skins[g].m_node, skins[g].m_buffer,
+                        skins[g].m_material_index, instance.transform, world_bounds);
                     mapped_addr[geometry_count++] = info;
                 }
                 t.m_skin_dispatches = dispatches;
@@ -2050,16 +2076,18 @@ void GEVulkanRTScene::buildTopLevel(VkCommandBuffer cmd)
                 struct
                 {
                     float m_world[16];
+                    float m_rotation[4];
                     uint32_t m_source_word;
                     uint32_t m_skin_word;
                     uint32_t m_dst_word;
                     uint32_t m_vertex_count;
                     int32_t m_skinning_offset;
                 } pc;
-                static_assert(sizeof(pc) == sizeof(float) * 16 + 5 * 4,
+                static_assert(sizeof(pc) == sizeof(float) * 20 + 5 * 4,
                     "same as the push constants of skin_rt.comp");
                 memcpy(pc.m_world, t.m_skin_dispatches[g].m_world,
                     sizeof(pc.m_world));
+                memcpy(pc.m_rotation, t.m_skin_dispatches[g].m_rotation, sizeof(pc.m_rotation));
                 pc.m_source_word = skin_set->m_source_words[g];
                 pc.m_skin_word = skin_set->m_skin_words[g];
                 pc.m_dst_word = skin_set->m_dst_words[g];
