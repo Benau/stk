@@ -938,6 +938,13 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
         vkCmdEndRenderPass(cmd);
     }
     // The depth is complete, the lighting and displace pass trace it
+    VkCommandBuffer lighting = m_vk->finishGBuffer(cmd);
+    if (cmd != lighting)
+    {
+        cmd = lighting;
+        rebind_base_vertex = true;
+        multiple_viewports = true;
+    }
     generateHiZ(cmd, has_displace_fbo, p);
     // Nothing is traced in the first frame, there is no output of the
     // previous one
