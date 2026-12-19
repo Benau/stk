@@ -1,6 +1,5 @@
-// The temporal filter of the specular GI of
-// GEVulkanSpecularGI with the frame cache (GEConfig::m_frame_cache,
-// see utils/specular_gi.glsl), one thread per glossy texel of the
+// The temporal filter of the specular GI of GEVulkanSpecularGI
+// (see utils/specular_gi.glsl), one thread per glossy texel of the
 // list, after the resolve: the resolved trace of this frame (u_current) is
 // mixed with the history of the last frames, which the lighting pass reads
 // (u_resolved) and the next frame mixes again. It's the reprojection and the
@@ -100,8 +99,8 @@ const float u_min_samples = 8.0;
 // The history clip: the deviation of the radiance around is scaled by it (the
 // temporal stability factor of FidelityFX SSSR, 0.7, times the 1.4 of DNSR),
 // and the mean is mixed with the average of the tile by u_tile_mix
-const float u_clip_scale = 0.98;
-const float u_tile_mix = 0.2;
+const float u_clip_scale = 1.8;
+const float u_tile_mix = 0.15;
 // The history of the surface itself is rejected if it's farther from the mean
 // of the texels around than this times their deviation (squared)
 // (FFX_DNSR_REFLECTIONS_REPROJECT_SURFACE_DISCARD_VARIANCE_WEIGHT)
@@ -122,6 +121,23 @@ const float u_sky_distance = 10000.0;
 // The frames which the history of the reflection of a node which can move has
 // at most (the reflection of a kart is mostly the new one)
 const float u_moving_samples = 2.0;
+
+// Reversible luminance compression for stable HDR temporal statistics and
+// variance clipping (prevents sparse emissive/neon hits from blowing up the
+// linear-HDR neighborhood box or discarding converged history).
+vec4 specTonemap(vec4 v)
+{
+    vec3 rgb = max(v.rgb, vec3(0.0));
+    float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    return vec4(rgb / (1.0 + lum), v.a);
+}   // specTonemap
+
+vec4 specUntonemap(vec4 t)
+{
+    vec3 rgb = max(t.rgb, vec3(0.0));
+    float lum = clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 0.999);
+    return vec4(rgb / max(1.0 - lum, 1e-3), t.a);
+}   // specUntonemap
 
 // ----------------------------------------------------------------------------
 // The clip of a history to a box, towards its center (the ClipAABB of
@@ -230,10 +246,13 @@ void main()
     if (getSpecularGIAlpha(perceptual_roughness) >= 1e-4)
     {
         // The mean and the deviation of the resolved texels around (3x3,
-        // gaussian weights of the local neighborhood of DNSR) of this
-        // viewport
+        // gaussian weights of the local neighborhood of DNSR) in tone-mapped
+        // space so high-contrast emissive reflections remain temporally stable
+        vec4 current_tm = specTonemap(current);
         vec4 mean = vec4(0.0);
         vec4 variance = vec4(0.0);
+        vec3 local_min = current_tm.rgb;
+        vec3 local_max = current_tm.rgb;
         float weight_sum = 0.0;
         for (int y = -1; y <= 1; y++)
         {
@@ -246,11 +265,13 @@ void main()
                         u_depth))
                         continue;
                 }
-                vec4 value = x == 0 && y == 0 ? current :
-                    imageLoad(u_current, around);
+                vec4 value = x == 0 && y == 0 ? current_tm :
+                    specTonemap(imageLoad(u_current, around));
                 // exp(-3 * i^2 / (radius + 1)^2) of DNSR for a radius of 1
                 float weight = exp(-0.75 * float(x * x)) *
                     exp(-0.75 * float(y * y));
+                local_min = min(local_min, value.rgb);
+                local_max = max(local_max, value.rgb);
                 mean += value * weight;
                 variance += value * value * weight;
                 weight_sum += weight;
@@ -258,11 +279,16 @@ void main()
         }
         mean /= weight_sum;
         variance = abs(variance / weight_sum - mean * mean);
-        // The average of the traced texels of the tile (the mipmap only
-        // averages the ones of this viewport)
+        // Interpolate the tile averages so the history clip stays continuous
+        // as a reflection crosses a tile. Only this viewport's tiles are valid.
         int tile_level = textureQueryLevels(u_trace) - 1;
-        vec4 tile = texelFetch(u_trace, min(texel >> tile_level,
-            textureSize(u_trace, tile_level) - 1), tile_level);
+        ivec2 tile_size = textureSize(u_trace, tile_level);
+        ivec2 first_tile = min(((rect.xy + 1) / 2) >> tile_level, tile_size - 1);
+        ivec2 last_tile = min(((rect.zw - 1) / 2) >> tile_level, tile_size - 1);
+        vec2 tile_pos = (vec2(texel) + 0.5) / float(1 << tile_level);
+        vec2 tile_uv = clamp(tile_pos, vec2(first_tile) + 0.5,
+            vec2(last_tile) + 0.5) / vec2(tile_size);
+        vec4 tile = specTonemap(textureLod(u_trace, tile_uv, float(tile_level)));
 
         vec4 history = vec4(0.0);
         float history_samples = 0.0;
@@ -323,15 +349,18 @@ void main()
             }
             else if (has_surface)
             {
-                vec4 difference = surface_history - mean;
-                if (dot(difference, difference) <
-                    u_surface_discard * length(variance))
-                {
-                    history = surface_history;
-                    history_samples = surface_samples;
-                    confidence = surface_confidence;
-                    history_moving = surface_moving;
-                }
+                vec4 surface_tm = specTonemap(surface_history);
+                vec4 difference = surface_tm - mean;
+                float diff2 = dot(difference, difference);
+                float var_scale = max(length(variance), 0.0025);
+                // Keep geometrically valid surface history and let the AABB
+                // clip absorb real lighting changes instead of hard-resetting
+                // on single-frame Monte Carlo noise.
+                float reliability = 1.0 / (1.0 + max(diff2 / (u_surface_discard * var_scale) - 1.0, 0.0) * 0.25);
+                history = surface_history;
+                history_samples = surface_samples * reliability;
+                confidence = surface_confidence;
+                history_moving = surface_moving;
             }
             // A history whose half of the bilinear texels are of another
             // surface is still right (they are not in it), only less
@@ -345,17 +374,20 @@ void main()
         if (moving || history_moving)
             max_samples = u_moving_samples;
         samples = min(max_samples, history_samples + 1.0);
-        vec4 deviation = (sqrt(variance) + length(mean - tile)) *
+        vec4 history_tm = specTonemap(history);
+        vec4 deviation = (sqrt(variance) + vec4(length(mean - tile) * 0.5) + vec4(0.02)) *
             u_clip_scale;
-        mean = mix(mean, tile, u_tile_mix);
-        vec4 clipped = clipSpecularGI(mean - deviation,
-            mean + deviation, history);
-        // The new radiance is mixed with the average of the tile while the
-        // history has few frames, and its outliers are clipped
-        vec4 signal = mix(current, tile, 1.0 / (samples + 1.0));
-        signal = clipSpecularGI(tile - deviation, tile + deviation,
-            signal);
-        result = mix(signal, clipped, 1.0 - 1.0 / samples);
+        vec4 box_center = mix(mean, tile, u_tile_mix);
+        vec4 clipped = clipSpecularGI(box_center - deviation,
+            box_center + deviation, history_tm);
+        // A moving reflection can leave a geometrically valid receiver behind.
+        // Limit history when its color leaves the current reflection neighborhood.
+        vec3 excursion = max(max(local_min - history_tm.rgb, history_tm.rgb - local_max), vec3(0.0));
+        float mismatch = max(excursion.r, max(excursion.g, excursion.b));
+        float retention = 1.0 - smoothstep(0.01, 0.05, mismatch);
+        samples = 1.0 + (samples - 1.0) * retention;
+        vec4 blended_tm = mix(current_tm, clipped, 1.0 - 1.0 / samples);
+        result = specUntonemap(max(blended_tm, vec4(0.0)));
         result = max(result, vec4(0.0));
         if (any(isnan(result)) || any(isinf(result)))
         {

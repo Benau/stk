@@ -16,11 +16,8 @@
 // is one ray, it isn't filtered) and with the height of the viewport (it's the
 // same part of the screen whatever the resolution), the taps are the points of
 // a Vogel spiral (spread evenly over the disk) rotated by a random angle per
-// texel (another one in every frame with the temporal filter), and a tap far
-// from the texel reads a lower level of the mip chain of the trace (the
-// average of the traced texels around it, specular_gi_mipmap.comp)
-// instead of a single noisy texel. A tap never reads the texels of another
-// viewport of the splitscreen, at any level.
+// texel (another one in every frame with the temporal filter). Each tap
+// reads the traced texel of the receiver it validated.
 //
 // With the temporal filter (specular_gi_temporal.comp) the output is
 // the input of it, not the target of the lighting pass.
@@ -49,8 +46,8 @@ layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D u_resolved;
 // Radius of the disk of the roughest surface which reflects, in texels of a
 // viewport as high as SPECULAR_GI_REFERENCE_HEIGHT
 const float u_max_radius = 8.0;
-const int u_taps = 16;
 const float u_golden_angle = 2.3999632297;
+const int SPECULAR_GI_RESOLVE_TAPS = 16;
 // Of the edge stopping weights: the distance to the plane of the texel which
 // is accepted (absolute and relative to the distance to the camera, in world
 // units), the power of the dot of the normals and the gloss difference which
@@ -78,15 +75,15 @@ void main()
     vec4 center = texelFetch(u_trace, texel, 0);
     ivec2 pixel = getSpecularGIPixel(texel);
     vec4 normal_data = texelFetch(u_normal, pixel, 0);
-    float radius = u_max_radius * clamp((1.0 - normal_data.z) /
-        (1.0 - SOLID_REFLECTION_MIN_GLOSS), 0.0, 1.0);
-    // A mirror (or almost) traced one ray, its reflection is sharp
-    if (radius < 1.0)
+    float perceptual_roughness = 1.0 - normal_data.z;
+    if (getSpecularGIAlpha(perceptual_roughness) < 1e-4)
     {
         imageStore(u_resolved, texel, center);
         return;
     }
-    radius *= u_camera.m_viewport.w / SPECULAR_GI_REFERENCE_HEIGHT;
+    float radius = u_max_radius * clamp(perceptual_roughness /
+        SPECULAR_GI_MAX_TRACE_ROUGHNESS, 0.0, 1.0);
+    radius = max(radius * (u_camera.m_viewport.w / SPECULAR_GI_REFERENCE_HEIGHT), 1.5);
 
     vec3 view_position = getPosFromUVDepth(vec3(vec2(pixel) + 0.5,
         texelFetch(u_depth, pixel, 0).x), u_camera.m_viewport,
@@ -100,8 +97,6 @@ void main()
     // The texels whose pixel is in the viewport
     ivec2 first_texel = (rect.xy + 1) / 2;
     ivec2 last_texel = (rect.zw + 1) / 2 - 1;
-    vec2 size = vec2(textureSize(u_trace, 0));
-    float max_level = float(textureQueryLevels(u_trace) - 1);
     // Another rotation in every frame with the temporal filter, which averages
     // them
     uvec2 seed = uvec2(texel);
@@ -114,16 +109,13 @@ void main()
         hashSpecularGI(seed).x >> 8u) / 16777216.0);
 
     // The taps and their edge stopping weight (0 if it's another surface)
-    vec4 samples[u_taps + 1];
-    float weights[u_taps + 1];
+    vec4 samples[SPECULAR_GI_RESOLVE_TAPS + 1];
+    float weights[SPECULAR_GI_RESOLVE_TAPS + 1];
     samples[0] = center;
     weights[0] = 1.0;
-    // The average radiance of the surface, the reference of the radiance
-    // weight
-    vec4 average = center;
-    for (int i = 0; i < u_taps; i++)
+    for (int i = 0; i < SPECULAR_GI_RESOLVE_TAPS; i++)
     {
-        float tap_radius = sqrt((float(i) + 0.5) / float(u_taps)) * radius;
+        float tap_radius = sqrt((float(i) + 0.5) / float(SPECULAR_GI_RESOLVE_TAPS)) * radius;
         float tap_angle = float(i) * u_golden_angle + rotation;
         vec2 position = clamp(vec2(texel) + vec2(cos(tap_angle),
             sin(tap_angle)) * tap_radius, vec2(first_texel),
@@ -148,42 +140,53 @@ void main()
             u_gloss_difference, abs(tap_normal_data.z - normal_data.z));
         if (weight <= 1e-3)
             continue;
-        // A tap of 2^(l + 1) texels away or more reads level l: the taps are
-        // about that far from each other there
-        float level = clamp(floor(log2(max(tap_radius, 1.0))) - 1.0, 0.0,
-            max_level);
-        // The bilinear sample of the level only has texels of the viewport
-        // (a texel of a level averages the ones of the viewport under it)
-        float scale = exp2(level);
-        vec2 level_position = clamp((position + 0.5) / scale,
-            vec2(first_texel >> int(level)) + 0.5,
-            min(vec2(last_texel >> int(level)),
-            vec2(textureSize(u_trace, int(level)) - 1)) + 0.5);
-        samples[i + 1] = textureLod(u_trace, level_position * scale / size,
-            level);
+        // Use the radiance of the receiver whose geometry was tested above.
+        // A bilinear or mip-filtered tap also includes untested surfaces and
+        // cleared matte texels across a silhouette.
+        samples[i + 1] = texelFetch(u_trace, tap_texel, 0);
         weights[i + 1] = weight;
-        average += samples[i + 1] * weight;
     }
-    vec3 average_radiance = average.rgb / max(average.a, 1e-5);
-    float average_luminance = getLuminance(average_radiance);
+    // Tone-mapped average radiance (Reinhard luminance compression) prevents
+    // bright emissive/neon hits from distorting neighborhood weights or
+    // producing per-frame firefly flashes.
+    vec3 avg_tm_sum = vec3(0.0);
+    float avg_a_sum = 0.0;
+    for (int i = 0; i < SPECULAR_GI_RESOLVE_TAPS + 1; i++)
+    {
+        if (weights[i] <= 0.0 || samples[i].a <= 1e-5)
+            continue;
+        vec3 rad = max(samples[i].rgb / samples[i].a, vec3(0.0));
+        vec3 tm = rad / (1.0 + getLuminance(rad));
+        avg_tm_sum += tm * (samples[i].a * weights[i]);
+        avg_a_sum += samples[i].a * weights[i];
+    }
+    vec3 average_tm = avg_a_sum > 1e-5 ? avg_tm_sum / avg_a_sum : vec3(0.0);
 
-    vec4 sum = vec4(0.0);
+    vec3 sum_tm = vec3(0.0);
+    float sum_a = 0.0;
     float weight_sum = 0.0;
-    for (int i = 0; i < u_taps + 1; i++)
+    for (int i = 0; i < SPECULAR_GI_RESOLVE_TAPS + 1; i++)
     {
         if (weights[i] <= 0.0)
             continue;
         float weight = weights[i];
-        // A tap without a hit has no radiance, only its coverage
-        if (samples[i].a > 0.0 && average.a > 0.0)
+        vec3 tm = vec3(0.0);
+        if (samples[i].a > 1e-5)
         {
-            vec3 radiance = samples[i].rgb / samples[i].a;
-            float difference = length(radiance - average_radiance) /
-                (1.0 + average_luminance);
-            weight *= max(exp(-difference / u_radiance_sigma), 1e-2);
+            vec3 rad = max(samples[i].rgb / samples[i].a, vec3(0.0));
+            tm = rad / (1.0 + getLuminance(rad));
+            if (avg_a_sum > 1e-5)
+            {
+                float difference = length(tm - average_tm);
+                weight *= max(exp(-difference * 3.0 / u_radiance_sigma), 0.1);
+            }
         }
-        sum += samples[i] * weight;
+        sum_tm += tm * (samples[i].a * weight);
+        sum_a += samples[i].a * weight;
         weight_sum += weight;
     }
-    imageStore(u_resolved, texel, sum / weight_sum);
+    float out_a = weight_sum > 1e-5 ? sum_a / weight_sum : 0.0;
+    vec3 out_tm = sum_a > 1e-5 ? sum_tm / sum_a : vec3(0.0);
+    vec3 out_rad = out_tm / max(1.0 - getLuminance(out_tm), 1e-3);
+    imageStore(u_resolved, texel, vec4(out_rad * out_a, out_a));
 }

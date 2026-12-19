@@ -1,13 +1,12 @@
-// The frame cache (GEConfig::m_frame_cache): a pass keeps what it rendered in
-// a history, and the next frame reuses it where its surface is still on the
-// screen. A position of this frame is reprojected with the camera of the
-// viewport in the last frame (PrevCamera, GEVulkanPrevCamera) to the pixel of
-// the history which saw it, and the history keeps the surface of every pixel
+// Temporal history reprojection: a pass keeps what it rendered in a history,
+// and the next frame reuses it where its surface is still on the screen. A
+// position of this frame is reprojected with the camera of the viewport in the
+// last frame (PrevCamera, GEVulkanPrevCamera) to the pixel of the history
+// which saw it, and the history keeps the surface of every pixel
 // (packHistorySurface: its distance to that camera and its normal) so the
 // reuse can check that it's the same surface, not the one of something which
-// was in front of it or behind it, or the other side of a corner. Shared by
-// the irradiance of the global illumination (utils/surfel_gi_apply.glsl) and
-// the specular GI (specular_gi_temporal.comp).
+// was in front of it or behind it, or the other side of a corner. Used by the
+// specular GI (specular_gi_temporal.comp).
 //
 // The includer declares the buffer of the cameras, and includes
 // ../utils/decodeNormal.frag before it
