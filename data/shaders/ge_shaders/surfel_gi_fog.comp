@@ -1,0 +1,381 @@
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform FogView
+{
+    uint sources;
+    uint index;
+    uint has_map;
+    uint frame;
+    uint reset;
+    float steps;
+} fog_view;
+
+#define SURFEL_SET 2
+#define SURFEL_GI_FOG_LOOKUP
+layout(set = 4, binding = 2) uniform samplerCube u_skybox;
+#include "utils/surfel_gi_shadow.glsl"
+#include "utils/surfel_gi_volume.glsl"
+#include "utils/surfel_gi_fog.glsl"
+
+const int SURFEL_GI_FOG_CELLS = SURFEL_GI_FOG_GRID.x * SURFEL_GI_FOG_GRID.y * SURFEL_GI_FOG_SLICES;
+
+struct FogSliceSample
+{
+    uint indirect;
+    uint point;
+    uint sun_weight;
+};
+
+struct FogHistoryCamera
+{
+    mat4 prev_projection_view;
+    vec4 prev_camera_pos;
+    vec4 prev_viewport;
+    uvec4 prev_meta;
+};
+
+layout(std430, set = SURFEL_SET, binding = 15) buffer FogHistory
+{
+    FogHistoryCamera fog_history_cameras[2][4];
+    FogSliceSample fog_history[];
+};
+
+uint fogHistoryIndex(uint bank, uint view, int offset)
+{
+    return (view * 2u + bank) * uint(SURFEL_GI_FOG_CELLS) + uint(offset);
+}
+
+shared uint s_light_count;
+shared uint s_lights[MAX_RENDERING_LIGHT];
+
+vec3 fogRay(vec2 ndc)
+{
+    vec4 view_ray = u_camera.m_inverse_projection_matrix * vec4(ndc, 1.0, 1.0);
+    return normalize(mat3(u_camera.m_inverse_view_matrix) * (view_ray.xyz / view_ray.w));
+}
+
+float interleavedGradientNoise(vec2 p)
+{
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+void unpackFogHistorySample(uint bank, uint view, int offset, out vec3 indirect, out vec3 point, out vec2 sun_weight)
+{
+    FogSliceSample s = fog_history[fogHistoryIndex(bank, view, offset)];
+    indirect = unpackSurfelGIRGB(s.indirect);
+    point = unpackSurfelGIRGB(s.point);
+    sun_weight = unpackHalf2x16(s.sun_weight);
+}
+
+bool reprojectFogHistory(uint bank, uint view, FogHistoryCamera prev_cam, vec3 world_pos,
+    out vec3 prev_indirect, out vec3 prev_point, out vec2 prev_sun_weight)
+{
+    prev_indirect = vec3(0.0);
+    prev_point = vec3(0.0);
+    prev_sun_weight = vec2(0.0);
+    vec4 clip = prev_cam.prev_projection_view * vec4(world_pos, 1.0);
+    if (clip.w <= 0.0)
+        return false;
+    vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+        return false;
+    float prev_dist = distance(prev_cam.prev_camera_pos.xyz, world_pos);
+    float slice_f = 6.0 * log2(1.0 + prev_dist / SURFEL_CELL_SIZE) - 0.5;
+    if (slice_f < -0.5 || slice_f > float(SURFEL_GI_FOG_SLICES) - 0.5)
+        return false;
+
+    vec2 grid = clamp(uv * vec2(SURFEL_GI_FOG_GRID) - 0.5, vec2(0.0), vec2(SURFEL_GI_FOG_GRID - 1));
+    float z = clamp(slice_f, 0.0, float(SURFEL_GI_FOG_SLICES - 1));
+    ivec2 c0 = ivec2(floor(grid));
+    ivec2 c1 = min(c0 + 1, SURFEL_GI_FOG_GRID - 1);
+    vec2 fxy = fract(grid);
+    int z0 = int(floor(z));
+    int z1 = min(z0 + 1, SURFEL_GI_FOG_SLICES - 1);
+    float fz = fract(z);
+
+    for (int tap = 0; tap < 8; ++tap)
+    {
+        ivec2 col = ivec2((tap & 1) != 0 ? c1.x : c0.x, (tap & 2) != 0 ? c1.y : c0.y);
+        int sl = (tap & 4) != 0 ? z1 : z0;
+        float w = ((tap & 1) != 0 ? fxy.x : 1.0 - fxy.x) *
+            ((tap & 2) != 0 ? fxy.y : 1.0 - fxy.y) *
+            ((tap & 4) != 0 ? fz : 1.0 - fz);
+        vec3 ind, pt;
+        vec2 sw;
+        unpackFogHistorySample(bank, view, fogHistoryOffset(col, sl), ind, pt, sw);
+        prev_indirect += ind * w;
+        prev_point += pt * w;
+        prev_sun_weight += sw * w;
+    }
+    return true;
+}
+
+float integratePointLightRay(int index, vec3 start, vec3 ray, float length_in_slice,
+    vec4 source, float reach, vec3 axis, vec2 cone, float depth_fraction,
+    float extinction, float asymmetry, float core_radius_sq)
+{
+    vec3 relative = source.xyz - start;
+    FogLightSegment segment;
+    if (!intersectFogLight(relative, ray, reach, length_in_slice, 1, core_radius_sq, segment))
+        return 0.0;
+    int steps = int(clamp(ceil(12.0 * segment.angle_step), 4.0, 16.0));
+    segment.angle_step /= float(steps);
+    float sum = 0.0;
+    for (int tap = 0; tap < steps; ++tap)
+    {
+        float travel, light_distance;
+        float weight = sampleFogLight(segment, float(tap) + depth_fraction, ray, relative, reach,
+            axis, cone, extinction, asymmetry, travel, light_distance);
+        if (weight > 0.0)
+        {
+            vec3 position = start + travel * ray;
+            float visibility = light_distance <= 0.0001 ? 1.0 :
+                surfelGIShadowVisibilityVolume(index, position, vec3(0.0), fog_view.has_map != 0u);
+            sum += weight * visibility;
+        }
+    }
+    return segment.angle_step / segment.height * sum;
+}
+
+void main()
+{
+    const uint thread = gl_LocalInvocationIndex;
+    if (thread == 0u)
+        s_light_count = 0u;
+    barrier();
+
+    if ((fog_view.sources & 1u) != 0u)
+    {
+        const uint light_count = uint(max(u_global_light.m_light_count, 0));
+        if (light_count > 0u)
+        {
+            ivec2 tile_min = ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy);
+            ivec2 tile_max = min(tile_min + ivec2(gl_WorkGroupSize.xy), SURFEL_GI_FOG_GRID);
+            vec2 ndc_lo = vec2(tile_min) * (2.0 / vec2(SURFEL_GI_FOG_GRID)) - 1.0;
+            vec2 ndc_hi = vec2(tile_max) * (2.0 / vec2(SURFEL_GI_FOG_GRID)) - 1.0;
+            vec3 corners[4];
+            vec4 c0 = u_camera.m_inverse_projection_matrix * vec4(ndc_lo.x, ndc_lo.y, 1.0, 1.0);
+            vec4 c1 = u_camera.m_inverse_projection_matrix * vec4(ndc_hi.x, ndc_lo.y, 1.0, 1.0);
+            vec4 c2 = u_camera.m_inverse_projection_matrix * vec4(ndc_hi.x, ndc_hi.y, 1.0, 1.0);
+            vec4 c3 = u_camera.m_inverse_projection_matrix * vec4(ndc_lo.x, ndc_hi.y, 1.0, 1.0);
+            corners[0] = c0.xyz / c0.w;
+            corners[1] = c1.xyz / c1.w;
+            corners[2] = c2.xyz / c2.w;
+            corners[3] = c3.xyz / c3.w;
+            vec3 middle = corners[0] + corners[1] + corners[2] + corners[3];
+            vec3 planes[4];
+            for (int i = 0; i < 4; ++i)
+            {
+                vec3 n = normalize(cross(corners[i], corners[(i + 1) & 3]));
+                planes[i] = dot(n, middle) < 0.0 ? -n : n;
+            }
+            for (uint i = thread; i < light_count; i += 64u)
+            {
+                vec4 source = u_global_light.m_lights[i].m_position_radius;
+                float inv_sq = u_global_light.m_lights[i].m_color_inverse_square_range.w;
+                float reach = inv_sq > 0.0 ? min(source.w, inversesqrt(inv_sq)) : source.w;
+                vec3 light_pos = (u_camera.m_view_matrix * vec4(source.xyz, 1.0)).xyz;
+                bool touch = true;
+                for (int j = 0; j < 4; ++j)
+                    touch = touch && dot(planes[j], light_pos) >= -reach;
+                if (touch)
+                {
+                    uint slot = atomicAdd(s_light_count, 1u);
+                    if (slot < uint(MAX_RENDERING_LIGHT))
+                        s_lights[slot] = i;
+                }
+            }
+        }
+    }
+    barrier();
+
+    ivec2 column = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(column, SURFEL_GI_FOG_GRID)))
+        return;
+
+    uint write_bank = fog_view.frame & 1u;
+    uint read_bank = write_bank ^ 1u;
+    FogHistoryCamera prev_cam = fog_history_cameras[read_bank][fog_view.index];
+
+    vec2 half_cell = 1.0 / vec2(SURFEL_GI_FOG_GRID);
+    vec2 ndc = (vec2(column) + 0.5) * (2.0 * half_cell) - 1.0;
+    vec3 camera = u_camera.m_inverse_view_matrix[3].xyz;
+    vec3 ray = fogRay(ndc);
+    vec3 ray_dx = fogRay(ndc + vec2(half_cell.x, 0.0)) - fogRay(ndc - vec2(half_cell.x, 0.0));
+    vec3 ray_dy = fogRay(ndc + vec2(0.0, half_cell.y)) - fogRay(ndc - vec2(0.0, half_cell.y));
+    float inv_range = u_global_light.m_fog_inv_range;
+    float asymmetry = fogAsymmetry();
+    float ambient_intensity = fogAmbientIntensity();
+    float jitter_strength = fogJitter();
+    float core_radius_sq = fogCoreRadiusSq();
+
+    bool has_history = fog_view.reset == 0u &&
+        prev_cam.prev_meta.x + 1u == fog_view.frame &&
+        prev_cam.prev_meta.y == fog_view.sources &&
+        prev_cam.prev_meta.z == floatBitsToUint(u_global_light.m_fog_start) &&
+        prev_cam.prev_meta.w == floatBitsToUint(asymmetry) &&
+        prev_cam.prev_viewport == u_camera.m_viewport &&
+        abs(prev_cam.prev_camera_pos.w - inv_range) <= max(1e-5, 0.05 * inv_range) &&
+        distance(prev_cam.prev_camera_pos.xyz, camera) < 20.0;
+
+    // Keep temporal integration balanced across frame rates: never drag long smears
+    // at high FPS and never expose raw per-frame noise at low FPS.
+    float temporal_blend = clamp(0.18 * max(fog_view.steps, 0.75), 0.16, 0.28);
+    uint temporal_idx = fog_view.frame & 15u;
+    float ign0 = interleavedGradientNoise(vec2(column));
+    float ign1 = interleavedGradientNoise(vec2(column) + vec2(17.0, 31.0));
+    vec2 base_jitter_xy = has_history ?
+        mix(vec2(0.5), fract(vec2(0.754877666, 0.569840296) * float(temporal_idx) + vec2(ign0, ign1)), jitter_strength) :
+        vec2(0.5);
+    float base_jitter_z = has_history ?
+        mix(0.5, fract(0.61803398875 * float(temporal_idx) + ign0), jitter_strength) : 0.5;
+
+    vec3 sun_dir = u_global_light.m_sun_direction;
+    sun_dir *= inversesqrt(max(dot(sun_dir, sun_dir), 1e-12));
+    bool do_sun = (fog_view.sources & 2u) != 0u;
+    vec3 ambient_fog = u_global_light.m_ambient_color * ambient_intensity;
+
+    uint tile_lights = min(s_light_count, uint(MAX_RENDERING_LIGHT));
+    mat4 proj_planes = transpose(u_camera.m_projection_matrix);
+    float w_scale = length(proj_planes[3].xyz);
+    vec2 radius_scale = vec2(length(proj_planes[0].xyz - ndc.x * proj_planes[3].xyz),
+        length(proj_planes[1].xyz - ndc.y * proj_planes[3].xyz)) + half_cell * w_scale;
+
+    const vec2 sub2x2[4] = vec2[](
+        vec2(-0.25, -0.25), vec2(0.25, -0.25),
+        vec2(-0.25,  0.25), vec2(0.25,  0.25));
+
+    float begin = u_global_light.m_fog_start;
+    float previous = 0.0;
+
+    for (int slice = 0; slice < SURFEL_GI_FOG_SLICES; ++slice)
+    {
+        float end = min(fogSliceDistance(slice + 1), u_global_light.m_fog_start + 1.0 / inv_range);
+        if (end <= begin || previous >= 1.0)
+        {
+            fog_history[fogHistoryIndex(write_bank, fog_view.index, fogHistoryOffset(column, slice))] =
+                FogSliceSample(0u, 0u, 0u);
+            continue;
+        }
+        float slice_len = end - begin;
+        float progress = fogProgress(end);
+        vec2 slice_xy = mix(vec2(0.5), fract(base_jitter_xy + vec2(0.754877666, 0.569840296) * float(slice)), jitter_strength);
+        float stratum = mix(0.5, fract(base_jitter_z + float(slice) * 0.61803398875), jitter_strength);
+        vec3 slice_ray = normalize(ray + (slice_xy.x - 0.5) * ray_dx + (slice_xy.y - 0.5) * ray_dy);
+
+        vec3 indirect_pos = camera + slice_ray * fogDistanceFromProgress(mix(previous, progress, stratum));
+        float sky_visibility;
+        vec3 probe_dir = asymmetry >= 0.0 ? slice_ray : -slice_ray;
+        vec4 incoming = lookupVolume(indirect_pos, slice_ray, false, probe_dir, sky_visibility);
+        vec3 sky_fallback = u_global_light.m_skytop_color;
+        if (fog_view.has_map != 0u)
+            sky_fallback = mix(sky_fallback, textureLod(u_skybox, probe_dir, 4.0).rgb, abs(asymmetry));
+        vec3 far_indirect = mix(ambient_fog, sky_fallback, sky_visibility);
+        vec3 cur_indirect = mix(far_indirect, incoming.rgb, incoming.a);
+        float cur_weight = 1.0;
+
+        // Store view-independent sun visibility in history; phase is applied during integration.
+        float cur_sun_vis = 0.0;
+        if (do_sun)
+        {
+            int sun_taps = begin < 220.0 ? 4 : 2;
+            float visibility = 0.0;
+            for (int tap = 0; tap < sun_taps; ++tap)
+            {
+                float fraction = (float(tap) + stratum) / float(sun_taps);
+                vec2 xy_off = sun_taps == 4 ?
+                    (sub2x2[tap] + (slice_xy - 0.5) * 0.5) :
+                    (vec2(tap == 0 ? -0.25 : 0.25, tap == 0 ? -0.25 : 0.25) + (slice_xy - 0.5) * 0.5);
+                vec3 tap_ray = normalize(ray + xy_off.x * ray_dx + xy_off.y * ray_dy);
+                vec3 position = camera + tap_ray * fogDistanceFromProgress(mix(previous, progress, fraction));
+                visibility += surfelGIShadowVisibilityVolume(-1, position, sun_dir, fog_view.has_map != 0u);
+            }
+            cur_sun_vis = visibility / float(sun_taps);
+        }
+
+        vec3 cur_point = vec3(0.0);
+        if (tile_lights > 0u && progress > previous)
+        {
+            float coverage = u_global_light.m_fog_coverage;
+            float opacity = coverage * (progress - previous) / (1.0 - coverage * previous);
+            float optical_depth = opacity < 0.001 ? opacity * (1.0 + 0.5 * opacity) : -log(1.0 - opacity);
+            float extinction = optical_depth / slice_len;
+            vec3 point = vec3(0.0);
+            for (uint entry = 0u; entry < tile_lights; ++entry)
+            {
+                int index = int(s_lights[entry]);
+                vec4 source = u_global_light.m_lights[index].m_position_radius;
+                vec4 color = u_global_light.m_lights[index].m_color_inverse_square_range;
+                float reach = color.w > 0.0 ? min(source.w, inversesqrt(color.w)) : source.w;
+                float distance_to_eye = distance(camera, source.xyz);
+                if (distance_to_eye - reach >= end || distance_to_eye + reach <= begin)
+                    continue;
+                vec4 clip = u_camera.m_projection_view_matrix * vec4(source.xyz, 1.0);
+                if (clip.w <= -reach * w_scale)
+                    continue;
+                vec2 lower = ndc - half_cell, upper = ndc + half_cell;
+                if (clip.w > 0.0)
+                {
+                    lower = max(lower, (clip.xy - reach * radius_scale) / clip.w);
+                    upper = min(upper, (clip.xy + reach * radius_scale) / clip.w);
+                    if (any(lessThanEqual(upper, lower)))
+                        continue;
+                }
+                vec4 spot = u_global_light.m_lights[index].m_direction_scale_offset;
+                vec3 axis = vec3(spot.xy, sign(spot.z) * sqrt(max(1.0 - dot(spot.xy, spot.xy), 0.0)));
+                bool small_light = clip.w > 0.0 && any(lessThan(reach * radius_scale, clip.w * half_cell * 2.0));
+                uint side = small_light ? 2u : 1u;
+                uint count = side * side;
+                float sum = 0.0;
+                for (uint tap = 0u; tap < count; ++tap)
+                {
+                    vec2 frac_xy = (vec2(tap & (side - 1u), tap / side) + slice_xy) / float(side);
+                    vec3 sub_ray = fogRay(mix(lower, upper, frac_xy));
+                    float depth_frac = fract(stratum + float(tap) * 0.25);
+                    sum += integratePointLightRay(index, camera + begin * sub_ray, sub_ray, slice_len,
+                        source, reach, axis, spot.zw, depth_frac, extinction, asymmetry, core_radius_sq);
+                }
+                vec2 coverage = (upper - lower) * (0.5 * vec2(SURFEL_GI_FOG_GRID));
+                point += color.rgb * (coverage.x * coverage.y * sum / float(count));
+            }
+            cur_point = point * (extinction / max(opacity, 1e-30));
+        }
+
+        vec3 filtered_indirect = cur_indirect;
+        vec3 filtered_point = cur_point;
+        vec2 filtered_sun_weight = vec2(cur_sun_vis, cur_weight);
+
+        if (has_history)
+        {
+            float center_dist = fogSliceCenter(slice);
+            vec3 prev_indirect, prev_point;
+            vec2 prev_sun_weight;
+            if (reprojectFogHistory(read_bank, fog_view.index, prev_cam, camera + ray * center_dist,
+                prev_indirect, prev_point, prev_sun_weight))
+            {
+                filtered_indirect = mix(prev_indirect, cur_indirect, temporal_blend);
+                filtered_point = mix(prev_point, cur_point, temporal_blend);
+                filtered_sun_weight = mix(prev_sun_weight, vec2(cur_sun_vis, cur_weight), temporal_blend);
+            }
+        }
+
+        fog_history[fogHistoryIndex(write_bank, fog_view.index, fogHistoryOffset(column, slice))] = FogSliceSample(
+            packSurfelGIRGB(filtered_indirect),
+            packSurfelGIRGB(filtered_point),
+            packHalf2x16(filtered_sun_weight));
+
+        begin = end;
+        previous = progress;
+    }
+
+    if (all(equal(gl_GlobalInvocationID, uvec3(0u))))
+    {
+        fog_viewports[fog_view.index] = u_camera.m_viewport;
+        fog_history_cameras[write_bank][fog_view.index] = FogHistoryCamera(
+            u_camera.m_projection_view_matrix,
+            vec4(camera, inv_range),
+            u_camera.m_viewport,
+            uvec4(fog_view.frame, fog_view.sources, floatBitsToUint(u_global_light.m_fog_start), floatBitsToUint(asymmetry)));
+    }
+}
