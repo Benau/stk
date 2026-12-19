@@ -1,0 +1,120 @@
+// The irradiance sharing of Frostbite GIBS, after the trace: a surfel has few
+// rays, so its mean is noisy while its variance is high, and the surfels
+// around it on its surface (the grid has them) see nearly the same light.
+// Every surfel mixes its mean with the ones of the neighbors which touch it,
+// as much as its own rays are noisy (surfelNoise): a new surfel, or one whose
+// light changed, starts with the light of its neighbors, and one which
+// converged keeps its own, with the detail which its neighbors don't have.
+// The result is the irradiance of the surfel for the pixels and for the hits
+// of the rays (m_irradiance), the means of the rays (local_irradiance) are
+// never mixed, so the light doesn't spread further with every frame
+layout(local_size_x = 64) in;
+
+#define SURFEL_SET 2
+#include "utils/surfel_gi.glsl"
+#include "utils/surfel_gi_cache.glsl"
+
+// Adds the surfels of a cell which are on the surface of the surfel, weighted
+// like the surfels at the hit of a ray (bounceDonor() of
+// utils/surfel_gi_transport.glsl): close to it compared to the radius of the
+// smallest of the two, with its normal, in its plane, not behind a wall of
+// one of them, and with enough samples of their own
+void shareCell(uint id, SurfelCell bucket, ivec3 coords, vec3 position, vec3 normal,
+               float radius, float cell_size, float reach, inout vec4 sum)
+{
+    uint owner = lighting[id].anchor.w;
+    float scale = reach / radius;
+    uint rejected = excludedSurfelBands(position, coords, cell_size, reach);
+    uint octants = surfelLookupOctants(bucket, coords, position, cell_size, reach);
+    do
+    {
+        SurfelCell cell = nextSurfelSpan(bucket, octants);
+        uint link = ~0u;
+        for (uint first = 0u; first < cell.count; first += 4u)
+        {
+            uvec4 ids = cellSurfelBlock(cell, first, link);
+            for (uint entry = 0u; entry < min(cell.count - first, 4u); ++entry)
+            {
+                if ((ids[entry] & rejected) != 0u)
+                    continue;
+                uint other = ids[entry] & SURFEL_ID_MASK;
+                vec4 sphere = u_surfels_vec4[other * 3u];
+                vec3 delta = sphere.xyz - position;
+                float support = min(radius, sphere.w);
+                float limit = scale * support;
+                float dist2 = dot(delta, delta);
+                if (other == id || dist2 >= limit * limit ||
+                    surfelGICellAt(sphere.xyz, cell_size) != coords)
+                    continue;
+                if (lighting[other].frame == 0u || lighting[other].buried != 0u ||
+                    lighting[other].anchor.w != owner)
+                    continue;
+                vec3 other_normal = u_surfels_vec4[other * 3u + 1u].xyz;
+                float facing = dot(normal, other_normal);
+                float separation = max(abs(dot(delta, normal)), abs(dot(delta, other_normal)));
+                if (facing <= 0.8 || separation >= 0.12 * support)
+                    continue;
+                float walls = surfelWallsWeight(id, delta) * surfelWallsWeight(other, -delta);
+                if (walls <= 0.0)
+                    continue;
+                vec4 light = lighting[other].local_irradiance;
+                float falloff = 1.0 - dist2 / (limit * limit);
+                float weight = falloff * falloff * smoothstep(0.8, 1.0, facing) *
+                    (1.0 - smoothstep(0.0, 0.12 * support, separation)) * walls *
+                    min(light.w / SURFEL_CONFIDENT_SAMPLES, 1.0);
+                sum += vec4(light.rgb, 1.0) * weight;
+            }
+        }
+    } while (octants != 0u);
+}
+
+void main()
+{
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.m_surfel_count)
+        return;
+    vec4 sphere = u_surfels_vec4[id * 3u];
+    // Free, inside something, or without a trace yet: it keeps its seed
+    if (sphere.w <= 0.0 || lighting[id].frame == 0u || lighting[id].buried != 0u)
+        return;
+    // The surfels which no pixel used in the last frames only change when
+    // they trace
+    vec4 normal_seen = u_surfels_vec4[id * 3u + 1u];
+    uint unseen = pc.m_time - floatBitsToUint(normal_seen.w);
+    if (unseen > uint(ceil(2000.0 * pc.m_steps / SURFEL_STEPS_PER_SECOND)) &&
+        lighting[id].frame != pc.m_frame)
+        return;
+    vec4 local = lighting[id].local_irradiance;
+    vec3 irradiance = local.rgb;
+    float samples = local.w;
+    float share = smoothstep(SURFEL_QUIET_NOISE, SURFEL_NOISY_NOISE, surfelNoise(id));
+    if (share > 0.0)
+    {
+        vec3 position = sphere.xyz;
+        float radius = sphere.w;
+        uint level = getSurfelLevel(getSurfelCameraDistance(position));
+        float cell_size = getSurfelCellSize(level);
+        // The neighbors closer than half a cell are in the 2x2x2 cells
+        // nearest to the surfel (their centers are in them), and they are in
+        // the cells of its level because they are binned up to
+        // SURFEL_SHARING_RADIUS_SCALE times their radius around them
+        float reach = min(SURFEL_SHARING_RADIUS_SCALE * radius, 0.5 * cell_size);
+        // The surfel is the first of them
+        vec4 sum = vec4(local.rgb, 1.0) * min(local.w / SURFEL_CONFIDENT_SAMPLES, 1.0);
+        float own = sum.w;
+        ivec3 first = getSurfelNearestCells(position, cell_size);
+        for (int corner = 0; corner < 8; ++corner)
+        {
+            ivec3 coords = first + ivec3(corner & 1, (corner >> 1) & 1, corner >> 2);
+            if (getSurfelCellDistance2(position, coords, cell_size) >= reach * reach)
+                continue;
+            SurfelCell bucket = u_cells[getSurfelCell(coords, level)];
+            if (bucket.count > 0u)
+                shareCell(id, bucket, coords, position, normal_seen.xyz, radius, cell_size, reach, sum);
+        }
+        irradiance = mix(local.rgb, sum.rgb / max(sum.w, 1e-6), share);
+        // The samples of the neighbors count as much as their light
+        samples += share * (sum.w - own) * SURFEL_CONFIDENT_SAMPLES;
+    }
+    u_surfels_vec4[id * 3u + 2u] = vec4(max(irradiance, vec3(0.0)), min(samples, SURFEL_MAX_SAMPLES));
+}
