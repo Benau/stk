@@ -1,43 +1,128 @@
 // Second pass of GEVulkanSurfelGI (see utils/surfel_gi.glsl), one thread per
 // surfel of the pool: a surfel which no pixel used for its life (from
 // SURFEL_MAX_LIFE ms down to SURFEL_MIN_LIFE ms when the pool is almost
-// empty), or which is too far from the cameras, is free again. The others get
+// empty), is free again. The others get
 // the radius of their distance to the cameras and are added to the cell of
 // their center in the levels which the pixels around them can look in: the
 // level of a pixel is the one of its distance, which is the distance of the
 // surfel plus or minus the radius at most. A pixel looks in the 2x2x2 cells
 // nearest to it, the radius is at most half a cell so they have every surfel
-// which touches it. With the frame cache, the surfels which trace in this
-// frame are put in the lists of surfel_gi_trace.comp (see u_trace_lists)
+// which touches it. The surfels which trace in this frame are put in the
+// lists of surfel_gi_trace.comp (see u_trace_lists)
+#extension GL_EXT_ray_query : require
 layout(local_size_x = 64) in;
 
-#define SURFEL_SET 2
-#include "utils/surfel_gi.glsl"
+#include "utils/surfel_gi_transport.glsl"
 
 // The surfels of the group in the lists of the trace (one atomic of a list for
 // the group), and the first of them in the lists
-shared uint s_trace_count[2];
-shared uint s_trace_first[2];
+const uint SURFEL_TRACE_MOTION = 2u;
+shared uint s_trace_count[4];
+shared uint s_trace_first[4];
+
+uint resolveSurfelOwner(uvec4 anchor)
+{
+    if (anchor.x < pc.m_geometry_count && u_rt_geometries[anchor.x].m_owner == anchor.w)
+        return anchor.x;
+    for (uint slot = pc.m_geometry_count; slot > 0u; )
+    {
+        uint owner = u_rt_geometries[--slot].m_owner;
+        if (owner == anchor.w)
+            return slot;
+        if (owner == 0u)
+            break;
+    }
+    return ~0u;
+}
+
+bool anchorSurface(RTGeometry geometry, uvec4 anchor, out SurfelAttachment attached)
+{
+    mat4x3 transform = transpose(mat3x4(geometry.m_row0, geometry.m_row1, geometry.m_row2));
+    if (abs(determinant(mat3(transform))) < 1e-12)
+        return false;
+    return reconstructSurfel(geometry, anchor, transform, inverse(mat3(transform)), attached);
+}
 
 // ----------------------------------------------------------------------------
-// Returns the list of the trace of the surfel with the frame cache
-// (SURFEL_TRACE_*), or -1 if it doesn't trace in this frame (or it's free)
+// Returns the list of the trace of the surfel (SURFEL_TRACE_*), or -1 if it
+// doesn't trace in this frame (or it's free)
 int updateSurfel(uint id)
 {
     if (id >= pc.m_surfel_count || u_surfels[id].m_radius == 0.0)
         return -1;
     vec3 position = u_surfels[id].m_position;
+    uvec4 anchor = lighting[id].anchor;
+    bool valid = anchor.x < pc.m_geometry_count;
+    bool attachment_moved = false;
+    if (anchor.w != 0u)
+    {
+        uint slot = resolveSurfelOwner(anchor);
+        valid = slot != ~0u;
+        if (valid && slot != anchor.x)
+        {
+            lighting[id].anchor.x = slot;
+            anchor.x = slot;
+        }
+    }
+    if (valid && anchor.w != 0u)
+    {
+        RTGeometry geometry = u_rt_geometries[anchor.x];
+        bool is_grass = geometry.m_shading_type == RT_SHADING_GRASS;
+        float spacing = getSurfelCellSize(getSurfelLevel(getSurfelBoxCameraDistance(geometry.m_bounds_min, geometry.m_bounds_max)));
+        SurfelAttachment attached;
+        valid = anchorSurface(geometry, anchor, attached);
+        if (valid)
+        {
+            float moved = distance(position, attached.position);
+            float alignment = clamp(dot(attached.normal, u_surfels[id].m_normal), -1.0, 1.0);
+            // A surfel of a moving mesh follows its triangle: a large motion
+            // (or a rotation) starts it again, and a small one only lowers its
+            // confidence, so the trace replaces the irradiance of its old
+            // position in a few frames
+            if (!is_grass && (moved >= 2.0 * spacing || alignment < 0.5))
+            {
+                lighting[id].frame = 0u;
+                lighting[id].guide = 0u;
+                lighting[id].local_irradiance = vec4(0.0);
+                lighting[id].statistics = vec4(0.0);
+                u_surfels[id].m_samples = 0.0;
+            }
+            else if (!is_grass && (moved > 0.05 * spacing || alignment < 0.999))
+            {
+                lighting[id].local_irradiance.w = min(lighting[id].local_irradiance.w,
+                    SURFEL_CONFIDENT_SAMPLES);
+                attachment_moved = true;
+            }
+            bool negative = unpackHalf2x16(lighting[id].ray_bias).y < 0.0;
+            lighting[id].ray_bias = packSurfelBias(attached.plane_normal,
+                negative ? -attached.bias : attached.bias);
+            position = attached.position;
+            u_surfels[id].m_position = position;
+            u_surfels[id].m_normal = attached.normal;
+        }
+    }
     float camera_distance = getSurfelCameraDistance(position);
     // The free count grows while this pass frees surfels, so the threads
     // which read it later keep more of theirs: it stops when there is enough
     // room again
-    float low_pool = float(SURFEL_LOW_POOL_PER_CAMERA) *
-        float(max(pc.m_camera_count, 1u));
+    float low_pool = 0.25 * float(pc.m_surfel_count);
     float room = clamp(float(u_pool.m_free_count) / low_pool, 0.0, 1.0);
     uint life = uint(mix(float(SURFEL_MIN_LIFE), float(SURFEL_MAX_LIFE),
         room));
-    if (pc.m_time - u_surfels[id].m_last_seen > life ||
-        camera_distance > SURFEL_MAX_DISTANCE)
+    uint unseen = pc.m_time - u_surfels[id].m_last_seen;
+    if (unseen > SURFEL_MIN_LIFE)
+    {
+        uint cell = getSurfelCell(position, getSurfelLevel(camera_distance));
+        life = max(SURFEL_MIN_LIFE, life * SURFEL_CELL_INLINE_CAPACITY / u_cells[cell].capacity);
+    }
+    if (valid)
+    {
+        RTGeometry geometry = u_rt_geometries[anchor.x];
+        vec4 mask = lighting[id].alpha_sample;
+        if (mask.w > 0.0)
+            valid = passesRTAlphaMask(geometry, mask.xyz, 0.0);
+    }
+    if (!valid || unseen > life || lighting[id].buried != 0u)
     {
         u_surfels[id].m_radius = 0.0;
         int at = atomicAdd(u_pool.m_free_count, 1);
@@ -45,53 +130,59 @@ int updateSurfel(uint id)
         return -1;
     }
 
-    float radius = getSurfelRadius(camera_distance);
+    float radius = anchor.w == 0u ? getSurfelRadius(camera_distance) :
+        getDynamicSurfelRadius(u_rt_geometries[anchor.x].m_bounds_min, u_rt_geometries[anchor.x].m_bounds_max, camera_distance);
     u_surfels[id].m_radius = radius;
-    uint first_level = getSurfelLevel(max(camera_distance - radius, 0.0));
-    uint last_level = getSurfelLevel(camera_distance + radius);
-    for (uint level = first_level; level <= last_level; level++)
-    {
-        uint cell = getSurfelCell(position, level);
-        uint slot = atomicAdd(u_cell_count[cell], 1u);
-        if (slot < SURFEL_CELL_CAPACITY)
-            u_cell_surfels[cell * SURFEL_CELL_CAPACITY + slot] = id;
-    }
-    if (u_surfels[id].m_samples < SURFEL_MAX_SAMPLES)
-        return int(SURFEL_TRACE_YOUNG);
-    if ((id + pc.m_frame) % SURFEL_CACHED_TRACE_PERIOD == 0u)
-        return int(SURFEL_TRACE_CONVERGED);
-    return -1;
+    binSurfel(id, position, camera_distance, radius);
+    bool young = lighting[id].local_irradiance.w < SURFEL_MAX_SAMPLES;
+    // The surfels of a mesh which moved trace in this frame so their
+    // irradiance follows them (they are first in the budget), the other ones
+    // take turns
+    if (unseen <= 200u && attachment_moved)
+        return int(SURFEL_TRACE_MOTION +
+            (young ? SURFEL_TRACE_YOUNG : SURFEL_TRACE_CONVERGED));
+    if (lighting[id].frame != 0u &&
+        unseen > uint(ceil(2000.0 * pc.m_steps / SURFEL_STEPS_PER_SECOND)) &&
+        (id + pc.m_frame) % (8u * SURFEL_CACHED_TRACE_PERIOD) != 0u)
+        return -1;
+    uint period = young ? 1u : SURFEL_CACHED_TRACE_PERIOD;
+    // A converged surfel whose rays have a low variance is almost dormant
+    // (Frostbite GIBS): it only traces enough to see a change of its light,
+    // which makes it trace like a new one again (see surfel_gi_trace.comp)
+    if (!young && surfelNoise(id) < SURFEL_QUIET_NOISE)
+        period *= 4u;
+    if ((id + pc.m_frame) % period != 0u)
+        return -1;
+    return int(young ? SURFEL_TRACE_YOUNG : SURFEL_TRACE_CONVERGED);
 }   // updateSurfel
 
 // ----------------------------------------------------------------------------
 void main()
 {
-    if (gl_LocalInvocationIndex < 2u)
+    if (gl_LocalInvocationIndex < 4u)
         s_trace_count[gl_LocalInvocationIndex] = 0u;
     barrier();
     uint id = gl_GlobalInvocationID.x;
     int list = updateSurfel(id);
-    if ((pc.m_cache & SURFEL_CACHE_FRAME) == 0u)
-        return;
     uint slot = 0u;
     if (list >= 0)
         slot = atomicAdd(s_trace_count[list], 1u);
     barrier();
-    if (gl_LocalInvocationIndex < 2u &&
+    if (gl_LocalInvocationIndex < 4u &&
         s_trace_count[gl_LocalInvocationIndex] != 0u)
     {
-        uint l = gl_LocalInvocationIndex;
-        uint first = atomicAdd(u_trace_lists.m_count[l], s_trace_count[l]);
-        s_trace_first[l] = first;
-        // A surfel has several threads in surfel_gi_trace.comp
-        uint threads = getSurfelTraceThreads(l);
-        atomicMax(u_trace_lists.m_dispatch[l][0],
-            ((first + s_trace_count[l]) * threads + 63u) / 64u);
+        uint queue = gl_LocalInvocationIndex;
+        s_trace_first[queue] = queue >= SURFEL_TRACE_MOTION ?
+            atomicAdd(u_trace_lists.m_motion_count[queue - SURFEL_TRACE_MOTION], s_trace_count[queue]) :
+            atomicAdd(u_trace_lists.m_count[queue], s_trace_count[queue]);
     }
     barrier();
     if (list >= 0)
     {
-        u_trace_lists.m_ids[uint(list) * pc.m_surfel_count +
-            s_trace_first[list] + slot] = id;
+        uint entry = s_trace_first[list] + slot;
+        uint queue = uint(list);
+        uint index = queue >= SURFEL_TRACE_MOTION ? (queue - SURFEL_TRACE_MOTION + 1u) * pc.m_surfel_count - 1u - entry :
+            queue * pc.m_surfel_count + entry;
+        u_trace_lists.m_ids[index] = id;
     }
 }

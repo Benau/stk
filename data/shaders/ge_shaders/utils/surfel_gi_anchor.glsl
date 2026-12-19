@@ -55,12 +55,9 @@ bool reconstructSurfel(RTGeometry geometry, uvec4 anchor, mat4x3 object_to_world
         return false;
     surface.position = position;
     surface.alpha_sample = vec4(0.0);
-    vec3 vertex_normal = normalize(normal);
     float inv_area = inversesqrt(area2);
     surface.plane_normal = world_plane * inv_area;
-    float agreement = dot(surface.plane_normal, vertex_normal);
-    surface.normal = hasRTAlphaTest(geometry.m_shading_type) || abs(agreement) >= 0.98 ? vertex_normal :
-        (agreement < 0.0 ? -surface.plane_normal : surface.plane_normal);
+    surface.normal = normalize(normal);
     vec3 edges = max(abs(edge1), abs(edge2));
     float extent = max(edges.x, max(edges.y, edges.z));
     vec3 translation = abs(object_to_world[3]);
