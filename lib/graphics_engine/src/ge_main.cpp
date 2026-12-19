@@ -31,6 +31,7 @@ GEConfig g_config =
     0,
     false,
     false,
+    {},
     false,
     false,
     {},

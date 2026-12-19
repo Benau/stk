@@ -22,6 +22,8 @@ namespace irr
 
 namespace GE
 {
+const float SUN_ANGULAR_DIAMETER = 0.533f * irr::core::DEGTORAD;
+
 class GEOcclusionCulling;
 class GESPMBuffer;
 class GEVulkanDriver;
@@ -133,11 +135,14 @@ struct GERayTracingConfig
     // the environment map in the lighting pass where the surfels cover it.
     // Needs the render target to be created again if it changes
     bool m_gi;
-    // The frame cache of the global illumination: the irradiance of a pixel is
-    // reused in the next frames while its surface stays on the screen, and
-    // the surfels which converged trace fewer rays (see GEVulkanSurfelGI). It
-    // can be changed at any time
-    bool m_gi_frame_cache;
+    // Surfel GI configurable parameters (stored directly in config.xml;
+    // Low/Medium/High UI spinner acts as a preset selector).
+    // Needs the render target to be created again if any changes
+    uint32_t m_gi_surfels_per_camera;
+    float m_gi_level_distance;
+    uint32_t m_gi_cell_capacity;
+    uint32_t m_gi_primary_budget;
+    uint32_t m_gi_gather_limit;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -150,7 +155,11 @@ struct GERayTracingConfig
         m_shadow = false;
         m_shadow_scale = 1.0f;
         m_gi = false;
-        m_gi_frame_cache = true;
+        m_gi_surfels_per_camera = 131072;
+        m_gi_level_distance = 16.0f;
+        m_gi_cell_capacity = 64;
+        m_gi_primary_budget = 100000;
+        m_gi_gather_limit = 384 * 216;
     }
 };
 enum GEShadowType : unsigned
@@ -159,6 +168,32 @@ enum GEShadowType : unsigned
     GST_SUN = 1,
     GST_POINTLIGHT = 1 << 1,
     GST_COMBINED = GST_SUN | GST_POINTLIGHT
+};
+
+struct GEVolumetricFogConfig
+{
+    irr::core::vector3df m_emission;
+    // Ambient light intensity inside volumetric fog (Bevy default: 0.1)
+    float m_ambient_intensity;
+    // Raymarch jitter strength in [0, 1] (Bevy default: 1.0)
+    float m_jitter;
+    // Raymarch step count for volumetric sun/point marching (Bevy default: 64)
+    unsigned m_step_count;
+    // Squared regularization core radius for equiangular point-light scattering
+    float m_core_radius_sq;
+    // Conservative peak linear-HDR visibility threshold below which volumetric
+    // light and sunlight passes auto-close
+    float m_min_visibility_threshold;
+    // ------------------------------------------------------------------------
+    GEVolumetricFogConfig()
+    {
+        m_emission = irr::core::vector3df(0.0f);
+        m_ambient_intensity = 0.15f;
+        m_jitter = 1.0f;
+        m_step_count = 64;
+        m_core_radius_sq = 0.04f;
+        m_min_visibility_threshold = 0.002f;
+    }
 };
 
 struct GEConfig
@@ -174,9 +209,8 @@ bool m_glow_outline;
 // Light scattering of point lights in fog (needs the split deferred FBO and
 // compute in the main queue, see GEVulkanLightScatter)
 bool m_light_scatter;
-// Light shafts (god rays) of the sun of a track which has them (see
-// GEVulkanDriver::setGodRays), compute shaders in the split deferred FBO (see
-// GEVulkanGodRays)
+// Physical parameters for Bevy-aligned volumetric fog and light scattering
+GEVolumetricFogConfig m_volumetric_fog;
 bool m_god_rays;
 // Bloom of the finished hdr color (needs the split deferred FBO and compute in
 // the main queue, see GEVulkanBloom)
