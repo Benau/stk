@@ -44,49 +44,62 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
     {
         float NdotV = max(dot(normal, eyedir), 0.0);
         // Lagarde and de Rousiers 2014, "Moving Frostbite to PBR"
-        float ao_spec = clamp(pow(NdotV + ao,
-            exp2(-16.0 * perceptual_roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-        ao_diffuse = gtaoMultiBounce(ao, diffuse_color);
-        ao_specular = gtaoMultiBounce(ao_spec, diffuse_color);
+        float ao_spec = specularVisibility(ao, NdotV, perceptual_roughness);
+        ao_diffuse = vec3(ao);
+        ao_specular = vec3(ao_spec);
     }
 
     float radiance_level = perceptual_roughness * u_specular_levels_minus_one;
     vec3 reflection = reflect(-eyedir, normal);
+    vec3 world_reflection = (u_camera.m_inverse_view_matrix *
+        vec4(reflection, 0.0)).xyz;
 
     vec3 irradiance = getAmbientIrradiance();
     vec3 radiance = vec3(0.0);
     if (u_ibl)
     {
-        vec3 world_reflection = (u_camera.m_inverse_view_matrix *
-            vec4(reflection, 0.0)).xyz;
         irradiance = texture(u_diffuse, world_normal).rgb;
-        radiance = textureLod(u_specular, world_reflection, radiance_level).rgb;
+        radiance = textureLod(u_specular, world_reflection, radiance_level).rgb * ao_specular;
     }
+    float specular_coverage = has_solid_reflection ?
+        (u_specular_gi ? solid_reflection.a : 1.0) : 0.0;
+    float specular_sky = 1.0;
+    float diffuse_sky = 1.0;
+#ifdef SURFEL_GI_FORWARD
+    if (u_surfel_gi && gi.a < 1.0)
+    {
+        // A hole in the surfel coverage can still be under a roof. Evaluate
+        // its diffuse sky visibility along the normal, independent of the eye.
+        lookupVolume(world_position.xyz, world_normal, true, world_normal,
+            diffuse_sky);
+        irradiance *= diffuse_sky;
+    }
+    if (u_surfel_gi && specular_coverage < 0.999)
+    {
+        lookupVolume(world_position.xyz, world_normal, true, world_reflection,
+            specular_sky);
+        radiance *= specular_sky;
+    }
+#endif
     // The traced reflection replaces the specular IBL (it's the IBL where
     // nothing is traced)
     if (has_solid_reflection)
     {
         if (u_specular_gi)
         {
-            radiance = solid_reflection.rgb + radiance *
-                (1.0 - solid_reflection.a);
+            radiance = solid_reflection.rgb + radiance * (1.0 - solid_reflection.a);
         }
         else
-            radiance = solid_reflection.rgb;
+            radiance = solid_reflection.rgb * ao_specular;
     }
     // With or without image based lighting
     float diffuse_ambient_scale = 1.0;
+    float specular_ambient_scale = u_surfel_gi || (has_solid_reflection && u_specular_gi) ?
+        (1.0 - specular_coverage) * specular_sky : 1.0;
     if (u_surfel_gi)
     {
-        // Where the surfels only partly cover the pixel (a kart, which only
-        // has the surfels around it, or a surface far away) the rest is the
-        // environment, which is the unoccluded sky: in a tunnel it's many
-        // times brighter than the surfels and blue, so the parts of a kart
-        // further from the surfels (the ears) were tinted by the sky. The
-        // irradiance of the surfels is a mean (not scaled by the coverage),
-        // so the environment is limited to it (it sees at most as much of
-        // the sky as the surfels around), as much as the coverage makes them
-        // reliable
+        // Bound the remaining sky light by the local mean as the surfel
+        // coverage becomes reliable, especially on moving receivers.
         if (gi.a > 0.0)
         {
             irradiance = mix(irradiance, min(irradiance, gi.rgb),
@@ -97,7 +110,7 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
         // PBRSunAmbientEmitLight too (the rest of the sky), the surfels have
         // all of it where they cover the pixel (the rays of a surfel which
         // see the sky get it, the ones which hit a wall see it lit by it)
-        diffuse_ambient_scale = 1.0 - gi.a;
+        diffuse_ambient_scale = (1.0 - gi.a) * diffuse_sky;
     }
 
     vec3 lightdir = sunDirection(reflection,
@@ -117,7 +130,7 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
         normal, eyedir, lightdir, diffuse_color,
         irradiance, radiance,
         u_global_light.m_sun_color, u_global_light.m_ambient_color,
-        diffuse_ambient_scale,
+        diffuse_ambient_scale, specular_ambient_scale,
         perceptual_roughness, pbr.y, pbr.z, shadow, ao_diffuse, ao_specular);
 
     // Without image based lighting PBRSunAmbientEmitLight has no specular
@@ -127,7 +140,7 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
     {
         mixed_color += reflectionSpecularAlbedo(diffuse_color, pbr.y,
             perceptual_roughness, max(dot(normal, eyedir), 0.0001)) *
-            solid_reflection.rgb * ao_specular;
+            solid_reflection.rgb * (u_specular_gi ? vec3(1.0) : ao_specular);
     }
     return mixed_color;
 }

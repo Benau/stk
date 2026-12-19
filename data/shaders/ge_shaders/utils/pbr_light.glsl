@@ -59,6 +59,7 @@ vec3 PBRSunAmbientEmitLight(
     vec3 sun_color,
     vec3 ambient_color,
     float diffuse_ambient_scale,
+    float specular_ambient_scale,
     float perceptual_roughness,
     float metallic,
     float emissive,
@@ -102,7 +103,7 @@ vec3 PBRSunAmbientEmitLight(
     if (u_ibl)
     {
         environment = environmentLight(irradiance, radiance, roughness,
-            diffuse_color, F_ab, F0, F90, NdotV, ao_diffuse, ao_specular);
+            diffuse_color, F_ab, F0, F90, NdotV, ao_diffuse);
     }
     else
     {
@@ -115,7 +116,8 @@ vec3 PBRSunAmbientEmitLight(
     return sun_color * sunlight
           + environment + emit
           + (diffuse_ambient * ao_diffuse * diffuse_ambient_scale +
-             specular_ambient * ao_specular) * getAmbientColor(ambient_color);
+             specular_ambient * ao_specular * specular_ambient_scale) *
+            getAmbientColor(ambient_color);
 }
 
 float getShadowPCF(sampler2DArrayShadow map, vec2 shadowtexcoord, int layer, float depth)

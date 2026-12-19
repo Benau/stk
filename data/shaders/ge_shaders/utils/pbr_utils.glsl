@@ -61,6 +61,13 @@ float perceptualRoughnessToRoughness(float perceptual_roughness)
     return roughness * roughness;
 }
 
+float specularVisibility(float visibility, float NdotV, float perceptual_roughness)
+{
+    float roughness = perceptualRoughnessToRoughness(perceptual_roughness);
+    return clamp(pow(max(NdotV, 0.0) + visibility, exp2(-16.0 * roughness - 1.0))
+        - 1.0 + visibility, 0.0, 1.0);
+}
+
 vec3 environmentLight(
     vec3 irradiance,
     vec3 radiance,
@@ -70,8 +77,7 @@ vec3 environmentLight(
     vec3 F0,
     float F90,
     float NdotV,
-    vec3 ao_diffuse,
-    vec3 ao_specular)
+    vec3 ao_diffuse)
 {
     // Multiscattering approximation: https://www.jcgt.org/published/0008/01/03/paper.pdf
     // Useful reference: https://bruop.github.io/ibl
@@ -87,7 +93,7 @@ vec3 environmentLight(
     vec3 kD = diffuse_color * Edss;
 
     vec3 diffuse = (FmsEms + kD) * irradiance * ao_diffuse;
-    vec3 specular = FssEss * radiance * ao_specular;
+    vec3 specular = FssEss * radiance;
     return diffuse + specular;
 }
 
