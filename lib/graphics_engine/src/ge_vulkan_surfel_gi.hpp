@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace GE
 {
@@ -48,14 +49,16 @@ public:
     // Same as the constants of utils/surfel_gi.glsl
     enum : uint32_t
     {
-        // Surfels of every viewport (SURFEL_PER_CAMERA), the buffers have
+        // Surfels of every viewport, the buffers have
         // room for MAX_CAMERAS of them and a frame only uses the ones of its
         // viewports
-        SURFELS_PER_CAMERA = 32768,
+        SURFELS_PER_CAMERA = 131072,
         MAX_CAMERAS = 4,
         MAX_SURFELS = SURFELS_PER_CAMERA * MAX_CAMERAS,
+        MAX_TOTAL_SURFELS = 1048512,
         CELL_COUNT = 65536,
-        CELL_CAPACITY = 64
+        CELL_CAPACITY = 64,
+        CELL_INLINE_CAPACITY = 16
     };
 private:
     // Same as Surfel of utils/surfel_gi.glsl (std430)
@@ -69,6 +72,29 @@ private:
         float m_samples;
     };
     static_assert(sizeof(Surfel) == 48, "Surfel is 48 bytes in the shaders");
+
+    // Same as SurfaceLighting of utils/surfel_gi_cache.glsl (std430), what
+    // survives between frames of a surfel
+    struct SurfaceLighting
+    {
+        float m_local_irradiance[4];
+        // The multi-scale mean estimator of the rays
+        float m_statistics[4];
+        uint32_t m_ray_bias;
+        uint32_t m_frame;
+        uint32_t m_buried;
+        uint32_t m_guide;
+        // The triangle of the static or dynamic geometry, and its owner
+        uint32_t m_anchor[4];
+        float m_alpha_sample[4];
+        uint32_t m_wall_plane;
+        uint32_t m_wall_plane2;
+        // std430 rounds the size of a struct to its alignment (the one of a
+        // vec4)
+        float m_padding[2];
+    };
+    static_assert(sizeof(SurfaceLighting) == 96,
+        "SurfaceLighting is 96 bytes in the shaders");
 
     // Same as SurfelPushConstants of utils/surfel_gi.glsl
     struct SurfelPushConstants
@@ -157,6 +183,51 @@ private:
     };
 
     std::array<Buffer, BI_COUNT> m_buffers;
+    Buffer m_fog_history;
+
+    enum : uint32_t
+    {
+        PROBE_LEVEL_SIZE = 16 * 8 * 16,
+        PROBE_BATCH = 256,
+        PROBE_RAYS = 16,
+        PROBE_BANDS = 8
+    };
+
+    struct Probe
+    {
+        int32_t m_cell[3];
+        uint32_t m_frame;
+        float m_statistics[4];
+        float m_offset[3];
+        float m_proximity;
+        uint32_t m_mean_radiance;
+        uint32_t m_wall_plane;
+        uint32_t m_wall_plane2;
+        uint32_t m_light[6 * 6];
+        uint32_t m_radiance[10 * 10];
+        uint32_t m_depth[14 * 14];
+        float m_sky_visibility[4];
+    };
+    static_assert(sizeof(Probe) == 1404, "Probe must match the shader stride");
+
+    enum : uint32_t
+    {
+        FOG_COLUMNS = 128,
+        FOG_ROWS = 72,
+        FOG_SLICES = 64,
+        FOG_VOLUME_BYTES = 4 * sizeof(float) +
+            FOG_COLUMNS * FOG_ROWS * FOG_SLICES * 2 * sizeof(uint32_t),
+        FOG_HISTORY_HEADER_BYTES = 2 * MAX_CAMERAS * 112,
+        FOG_HISTORY_SLICE_BYTES = 3 * sizeof(uint32_t),
+        FOG_HISTORY_BYTES = FOG_HISTORY_HEADER_BYTES +
+            2 * MAX_CAMERAS * FOG_COLUMNS * FOG_ROWS * FOG_SLICES * FOG_HISTORY_SLICE_BYTES,
+        PROBE_FIELD_HEADER_BYTES = 80 + FOG_VOLUME_BYTES * MAX_CAMERAS,
+        PROBE_LAYER_BYTES = sizeof(Probe) * PROBE_LEVEL_SIZE + PROBE_LEVEL_SIZE / 8
+    };
+
+    unsigned m_probe_layers = MAX_CAMERAS;
+    unsigned m_grid_probe_limit = 0;
+    std::array<unsigned, MAX_CAMERAS> m_probe_levels = {};
 
     // RGBA16F, general layout all the time (storage image and sampled)
     GEVulkanAttachmentTexture* m_gi;
@@ -165,6 +236,13 @@ private:
     // (RG32UI, general layout, see surfel_gi_apply.comp), one is read and the
     // other one written in a frame, they swap every frame
     std::array<GEVulkanAttachmentTexture*, 2> m_history;
+    GEVulkanAttachmentTexture* m_representatives;
+    uint32_t m_gather_stride = 2;
+    uint32_t m_surfels_per_camera = SURFELS_PER_CAMERA;
+    uint32_t m_max_surfels = MAX_SURFELS;
+    float m_level_distance = 16.0f;
+    uint32_t m_cell_capacity = 64;
+    uint32_t m_primary_budget = 100000;
 
     // Binding 0 is the depth and 1 is the normal of the g-buffer (combined
     // image samplers), 2 is the output, 3 to 11 the buffers, 12 the history
@@ -200,10 +278,18 @@ private:
     enum PipelineIndex : unsigned
     {
         PI_CLEAR = 0,
+        PI_MATERIALS,
         PI_UPDATE,
         PI_TRACE,
         PI_APPLY,
         PI_SPAWN,
+        PI_TRACE_SCHEDULE,
+        PI_PROBE_TRACE,
+        PI_PROBE_FILTER,
+        PI_FOG,
+        PI_FOG_INTEGRATE,
+        PI_SHARE,
+        PI_UPSCALE,
         PI_COUNT
     };
 
@@ -211,6 +297,8 @@ private:
 
     // Incremented every frame which is rendered
     uint32_t m_frame;
+
+    uint32_t m_previous_geometry_count = 0;
 
     // m_time of the push constants, and getMonoTimeMs() of the last frame
     uint32_t m_time;
@@ -225,6 +313,8 @@ private:
     // The pool in use, the pool is cleared when it changes (the cameras of
     // the viewports)
     uint32_t m_surfel_count;
+    float m_depth_step;
+    float m_grid_cameras[MAX_CAMERAS][4] = {};
 
     // The output was cleared to black (nothing is traced), it's not cleared
     // again until something is traced

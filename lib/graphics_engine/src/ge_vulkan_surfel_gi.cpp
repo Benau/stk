@@ -359,12 +359,55 @@ void GEVulkanSurfelGI::createPipelines()
     // the sun of a hit would never have a shadow. A ray which misses samples
     // the skybox, which doesn't need them
     GEVulkanPipelineConstants constants(m_vk, m_options);
-    createPipeline("surfel_gi_clear.comp", &m_pipelines[PI_CLEAR]);
-    createPipeline("surfel_gi_update.comp", &m_pipelines[PI_UPDATE]);
-    createPipeline("surfel_gi_trace.comp", &m_pipelines[PI_TRACE],
-        constants.getInfo());
-    createPipeline("surfel_gi_apply.comp", &m_pipelines[PI_APPLY]);
-    createPipeline("surfel_gi_spawn.comp", &m_pipelines[PI_SPAWN]);
+    struct SurfelSpecData
+    {
+        uint32_t m_gather_stride;
+        float m_level_distance;
+        uint32_t m_cell_capacity;
+        uint32_t m_primary_budget;
+    } surfel_data = { m_gather_stride, m_level_distance, m_cell_capacity, m_primary_budget };
+    const std::array<VkSpecializationMapEntry, 4> surfel_entries =
+    {{
+        { 20, offsetof(SurfelSpecData, m_gather_stride), sizeof(surfel_data.m_gather_stride) },
+        { 21, offsetof(SurfelSpecData, m_level_distance), sizeof(surfel_data.m_level_distance) },
+        { 22, offsetof(SurfelSpecData, m_cell_capacity), sizeof(surfel_data.m_cell_capacity) },
+        { 23, offsetof(SurfelSpecData, m_primary_budget), sizeof(surfel_data.m_primary_budget) }
+    }};
+    const VkSpecializationInfo surfel_spec =
+    {
+        uint32_t(surfel_entries.size()), surfel_entries.data(),
+        sizeof(surfel_data), &surfel_data
+    };
+    const VkSpecializationInfo* base_info = constants.getInfo();
+    std::vector<VkSpecializationMapEntry> combined_entries(
+        base_info->pMapEntries, base_info->pMapEntries + base_info->mapEntryCount);
+    const size_t base_bytes = base_info->dataSize;
+    std::vector<uint8_t> combined_data(base_bytes + sizeof(surfel_data));
+    memcpy(combined_data.data(), base_info->pData, base_bytes);
+    memcpy(combined_data.data() + base_bytes, &surfel_data, sizeof(surfel_data));
+    for (VkSpecializationMapEntry e : surfel_entries)
+    {
+        e.offset += uint32_t(base_bytes);
+        combined_entries.push_back(e);
+    }
+    const VkSpecializationInfo combined_spec =
+    {
+        uint32_t(combined_entries.size()), combined_entries.data(),
+        combined_data.size(), combined_data.data()
+    };
+    createPipeline("surfel_gi_clear.comp", &m_pipelines[PI_CLEAR], &surfel_spec);
+    createPipeline("surfel_gi_materials.comp", &m_pipelines[PI_MATERIALS], &surfel_spec);
+    createPipeline("surfel_gi_update.comp", &m_pipelines[PI_UPDATE], &surfel_spec);
+    createPipeline("surfel_gi_trace.comp", &m_pipelines[PI_TRACE], &combined_spec);
+    createPipeline("surfel_gi_apply.comp", &m_pipelines[PI_APPLY], &surfel_spec);
+    createPipeline("surfel_gi_spawn.comp", &m_pipelines[PI_SPAWN], &surfel_spec);
+    createPipeline("surfel_gi_trace_schedule.comp", &m_pipelines[PI_TRACE_SCHEDULE], &surfel_spec);
+    createPipeline("surfel_gi_probe_trace.comp", &m_pipelines[PI_PROBE_TRACE], &combined_spec);
+    createPipeline("surfel_gi_probe_filter.comp", &m_pipelines[PI_PROBE_FILTER], &surfel_spec);
+    createPipeline("surfel_gi_fog.comp", &m_pipelines[PI_FOG], &combined_spec);
+    createPipeline("surfel_gi_fog_integrate.comp", &m_pipelines[PI_FOG_INTEGRATE], &surfel_spec);
+    createPipeline("surfel_gi_share.comp", &m_pipelines[PI_SHARE], &surfel_spec);
+    createPipeline("surfel_gi_upscale.comp", &m_pipelines[PI_UPSCALE], &surfel_spec);
 }   // createPipelines
 
 // ----------------------------------------------------------------------------
