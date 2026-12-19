@@ -202,11 +202,19 @@ private:
 
     std::vector<VkDescriptorSet> m_descriptor_sets;
 
-    VkBuffer m_blas_buffer;
-
-    VmaAllocation m_blas_memory;
-
-    VkAccelerationStructureKHR m_blas;
+    struct StaticPart
+    {
+        uint32_t m_first, m_count;
+        VkTransformMatrixKHR m_transform;
+        VkBuffer m_buffer;
+        VmaAllocation m_memory;
+        VkAccelerationStructureKHR m_handle;
+    };
+    std::vector<StaticPart> m_static_parts;
+    std::vector<VkAccelerationStructureInstanceKHR> m_static_instances;
+    bool partitionStaticMeshes(std::vector<GERTVertex>& vertices,
+        std::vector<uint32_t>& indices, std::vector<GERTGeometry>& infos,
+        std::vector<std::pair<uint32_t, uint32_t> >& counts);
 
     // The top level acceleration structure of a buffer index (frames in
     // flight + 1 of them, same as m_geometry_data), with the host visible
@@ -550,7 +558,7 @@ private:
     // ------------------------------------------------------------------------
     // The instance of the static BLAS (identity, world space triangles, custom
     // index 0 which is the first GERTGeometry of the BLAS)
-    VkAccelerationStructureInstanceKHR getStaticInstance() const;
+    VkAccelerationStructureInstanceKHR getStaticInstance(const StaticPart& part) const;
 public:
     // ------------------------------------------------------------------------
     GEVulkanRTScene(GEVulkanDriver* vk);

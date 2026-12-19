@@ -378,9 +378,6 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     m_descriptor_pool = VK_NULL_HANDLE;
     m_data_buffer = VK_NULL_HANDLE;
     m_data_memory = VK_NULL_HANDLE;
-    m_blas_buffer = VK_NULL_HANDLE;
-    m_blas_memory = VK_NULL_HANDLE;
-    m_blas = VK_NULL_HANDLE;
     m_surfel_gi_material_offset = 0;
     m_instance_capacity = MAX_INSTANCES;
     m_tlas_scratch_size = 0;
@@ -568,7 +565,7 @@ void GEVulkanRTScene::clear()
     if (m_top_levels.empty() && m_mesh_blas.empty() && !m_skin_set &&
         m_grass_blas.empty() &&
         m_retired_skin_sets.empty() &&
-        m_blas == VK_NULL_HANDLE &&
+        m_static_parts.empty() &&
         m_data_buffer == VK_NULL_HANDLE && !m_geometry_data &&
         m_geometry_sources.empty())
         return;
@@ -611,10 +608,15 @@ void GEVulkanRTScene::clear()
         }
     }
     m_top_levels.clear();
-    if (m_blas != VK_NULL_HANDLE)
-        vkDestroyAccelerationStructureKHR(m_vk->getDevice(), m_blas, NULL);
-    if (m_blas_buffer != VK_NULL_HANDLE)
-        vmaDestroyBuffer(allocator, m_blas_buffer, m_blas_memory);
+    for (const StaticPart& part : m_static_parts)
+    {
+        if (part.m_handle)
+            vkDestroyAccelerationStructureKHR(m_vk->getDevice(), part.m_handle, NULL);
+        if (part.m_buffer)
+            vmaDestroyBuffer(allocator, part.m_buffer, part.m_memory);
+    }
+    m_static_parts.clear();
+    m_static_instances.clear();
     if (m_data_buffer != VK_NULL_HANDLE)
         vmaDestroyBuffer(allocator, m_data_buffer, m_data_memory);
     // Destroys the buffers (it waits for the device too)
@@ -623,9 +625,8 @@ void GEVulkanRTScene::clear()
         source.m_node->drop();
     m_geometry_sources.clear();
     m_static_material_nodes.clear();
-    m_blas = VK_NULL_HANDLE;
-    m_blas_buffer = m_data_buffer = VK_NULL_HANDLE;
-    m_blas_memory = m_data_memory = VK_NULL_HANDLE;
+    m_data_buffer = VK_NULL_HANDLE;
+    m_data_memory = VK_NULL_HANDLE;
     m_geometry_count = 0;
     m_triangle_count = 0;
 }   // clear
@@ -722,17 +723,15 @@ bool GEVulkanRTScene::createScratchBuffer(VkDeviceSize size, VkBuffer& buffer,
 }   // createScratchBuffer
 
 // ----------------------------------------------------------------------------
-VkAccelerationStructureInstanceKHR GEVulkanRTScene::getStaticInstance() const
+VkAccelerationStructureInstanceKHR GEVulkanRTScene::getStaticInstance(const StaticPart& part) const
 {
     VkAccelerationStructureDeviceAddressInfoKHR address_info = {};
     address_info.sType =
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-    address_info.accelerationStructure = m_blas;
+    address_info.accelerationStructure = part.m_handle;
     VkAccelerationStructureInstanceKHR instance = {};
-    instance.transform.matrix[0][0] = 1.0f;
-    instance.transform.matrix[1][1] = 1.0f;
-    instance.transform.matrix[2][2] = 1.0f;
-    instance.instanceCustomIndex = 0;
+    instance.transform = part.m_transform;
+    instance.instanceCustomIndex = part.m_first;
     instance.mask = GRTIM_STATIC;
     instance.instanceShaderBindingTableRecordOffset = 0;
     instance.flags = 0;
@@ -776,15 +775,12 @@ bool GEVulkanRTScene::buildAccelerationStructures(
     VkDevice device = m_vk->getDevice();
     VmaAllocator allocator = m_vk->getVmaAllocator();
 
-    // BLAS with all geometries
     VkAccelerationStructureBuildGeometryInfoKHR blas_info = {};
     blas_info.sType =
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
     blas_info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
     blas_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
     blas_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-    blas_info.geometryCount = (uint32_t)geometries.size();
-    blas_info.pGeometries = geometries.data();
     std::vector<uint32_t> primitive_counts;
     primitive_counts.reserve(ranges.size());
     for (const auto& range : ranges)
@@ -792,25 +788,29 @@ bool GEVulkanRTScene::buildAccelerationStructures(
     VkAccelerationStructureBuildSizesInfoKHR blas_sizes = {};
     blas_sizes.sType =
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-    vkGetAccelerationStructureBuildSizesKHR(device,
-        VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &blas_info,
-        primitive_counts.data(), &blas_sizes);
-    if (!createAccelerationStructure(
-        VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-        blas_sizes.accelerationStructureSize, m_blas_buffer, m_blas_memory,
-        m_blas))
-        return false;
-    blas_info.dstAccelerationStructure = m_blas;
+    VkDeviceSize scratch_size = 0;
+    for (StaticPart& part : m_static_parts)
+    {
+        blas_info.geometryCount = part.m_count;
+        blas_info.pGeometries = geometries.data() + part.m_first;
+        vkGetAccelerationStructureBuildSizesKHR(device,
+            VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &blas_info,
+            primitive_counts.data() + part.m_first, &blas_sizes);
+        if (!createAccelerationStructure(blas_info.type,
+            blas_sizes.accelerationStructureSize, part.m_buffer, part.m_memory,
+            part.m_handle))
+            return false;
+        scratch_size = std::max(scratch_size, blas_sizes.buildScratchSize);
+        m_static_instances.push_back(getStaticInstance(part));
+    }
 
     VkBuffer blas_scratch = VK_NULL_HANDLE;
     VmaAllocation blas_scratch_memory = VK_NULL_HANDLE;
-    if (!createScratchBuffer(blas_sizes.buildScratchSize, blas_scratch,
+    if (!createScratchBuffer(scratch_size, blas_scratch,
         blas_scratch_memory, blas_info.scratchData.deviceAddress))
         return false;
 
-    // One TLAS (and instance buffer) for each buffer index, all with the same
-    // single instance of the BLAS for now
-    VkAccelerationStructureInstanceKHR instance = getStaticInstance();
+    const size_t static_bytes = m_static_instances.size() * sizeof(VkAccelerationStructureInstanceKHR);
     const unsigned top_level_count = GEVulkanDriver::getMaxFrameInFlight() + 1;
     m_top_levels.resize(top_level_count);
     VmaAllocationCreateInfo instance_alloc = {};
@@ -820,7 +820,7 @@ bool GEVulkanRTScene::buildAccelerationStructures(
         VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     instance_alloc.preferredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkDeviceSize instance_bytes =
-        (VkDeviceSize)m_instance_capacity * sizeof(instance);
+        (VkDeviceSize)m_instance_capacity * sizeof(VkAccelerationStructureInstanceKHR);
     bool ok = true;
     for (TopLevel& t : m_top_levels)
     {
@@ -835,8 +835,10 @@ bool GEVulkanRTScene::buildAccelerationStructures(
             ok = false;
             break;
         }
-        memcpy(t.m_instance_mapped, &instance, sizeof(instance));
-        vmaFlushAllocation(allocator, t.m_instance_memory, 0, instance_bytes);
+        memcpy(t.m_instance_mapped, m_static_instances.data(), static_bytes);
+        vmaFlushAllocation(allocator, t.m_instance_memory, 0, static_bytes);
+        t.m_instance_count = (uint32_t)m_static_instances.size();
+        t.m_active_geometries = (uint32_t)geometries.size();
     }
 
     VkAccelerationStructureGeometryKHR tlas_geometry = {};
@@ -875,20 +877,26 @@ bool GEVulkanRTScene::buildAccelerationStructures(
     if (ok)
     {
         VkCommandBuffer cmd = GEVulkanCommandLoader::beginSingleTimeCommands();
-        const VkAccelerationStructureBuildRangeInfoKHR* blas_ranges =
-            ranges.data();
-        vkCmdBuildAccelerationStructuresKHR(cmd, 1, &blas_info, &blas_ranges);
-
-        // The TLAS builds read the BLAS, and they share the scratch buffer
         VkMemoryBarrier barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         barrier.srcAccessMask =
             VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
         barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR |
             VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-        // Only the static instance
+        for (const StaticPart& part : m_static_parts)
+        {
+            blas_info.geometryCount = part.m_count;
+            blas_info.pGeometries = geometries.data() + part.m_first;
+            blas_info.dstAccelerationStructure = part.m_handle;
+            const auto* part_ranges = ranges.data() + part.m_first;
+            vkCmdBuildAccelerationStructuresKHR(cmd, 1, &blas_info, &part_ranges);
+            vkCmdPipelineBarrier(cmd,
+                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1,
+                &barrier, 0, NULL, 0, NULL);
+        }
         VkAccelerationStructureBuildRangeInfoKHR tlas_range = {};
-        tlas_range.primitiveCount = 1;
+        tlas_range.primitiveCount = (uint32_t)m_static_instances.size();
         const VkAccelerationStructureBuildRangeInfoKHR* tlas_range_ptr =
             &tlas_range;
         for (TopLevel& t : m_top_levels)
@@ -905,7 +913,8 @@ bool GEVulkanRTScene::buildAccelerationStructures(
         // The submit waits for the fence
         GEVulkanCommandLoader::endSingleTimeCommands(cmd);
     }
-    vmaDestroyBuffer(allocator, blas_scratch, blas_scratch_memory);
+    if (blas_scratch)
+        vmaDestroyBuffer(allocator, blas_scratch, blas_scratch_memory);
     if (tlas_scratch != VK_NULL_HANDLE)
         vmaDestroyBuffer(allocator, tlas_scratch, tlas_scratch_memory);
     return ok;
@@ -1627,16 +1636,11 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
         vmaFlushAllocation(allocator, m_geometry_data->getHostMemory()[buffer_idx],
             0, static_count * sizeof(GERTGeometry));
         // The static BLAS only (the grass is found with the dynamic nodes)
-        VkAccelerationStructureInstanceKHR* static_instances =
-            (VkAccelerationStructureInstanceKHR*)t.m_instance_mapped;
         if (!t.m_instance_static)
         {
-            static_instances[0] = getStaticInstance();
-            vmaFlushAllocation(allocator, t.m_instance_memory, 0,
-                sizeof(VkAccelerationStructureInstanceKHR));
             t.m_dirty = true;
         }
-        t.m_instance_count = 1;
+        t.m_instance_count = (uint32_t)m_static_instances.size();
         t.m_instance_static = true;
         destroyUnusedMeshBLAS();
         return;
@@ -1659,7 +1663,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
     }
     VkAccelerationStructureInstanceKHR* instances =
         (VkAccelerationStructureInstanceKHR*)t.m_instance_mapped;
-    uint32_t instance_count = 1;
+    uint32_t instance_count = (uint32_t)m_static_instances.size();
     size_t geometry_count = static_count;
     for (DynamicSource& s : sources)
     {
@@ -1934,16 +1938,15 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
 
     // Without dynamic instances the TLAS of the build (or the last restore)
     // is what it should be
-    if (instance_count > 1 || !t.m_instance_static)
+    if (instance_count > m_static_instances.size() || !t.m_instance_static)
     {
-        instances[0] = getStaticInstance();
         vmaFlushAllocation(allocator, t.m_instance_memory, 0,
             instance_count * sizeof(VkAccelerationStructureInstanceKHR));
         t.m_dirty = true;
     }
     t.m_instance_count = instance_count;
     t.m_active_geometries = uint32_t(geometry_count);
-    t.m_instance_static = instance_count == 1;
+    t.m_instance_static = instance_count == m_static_instances.size();
     destroyUnusedMeshBLAS();
 }   // update
 
@@ -2230,16 +2233,6 @@ bool GEVulkanRTScene::build(irr::scene::ISceneNode* root,
     if (sources.empty())
         return false;
 
-    const uint32_t max_geometry =
-        GEVulkanFeatures::getAccelerationStructureMaxGeometryCount();
-    if (max_geometry != 0 && sources.size() > max_geometry)
-    {
-        GE::logMessage(GLL_WARNING, "GEVulkanRTScene: "
-            "too many geometries, only the first ones are used");
-        sources.resize(max_geometry);
-    }
-    const size_t static_count = sources.size();
-
     // Bake the world space vertices (decoded here, so no packed format is
     // needed in the shaders) and the indices, relative to the first vertex of
     // each geometry
@@ -2310,6 +2303,13 @@ bool GEVulkanRTScene::build(irr::scene::ISceneNode* root,
         infos.push_back(info);
         counts.push_back({ buffer->getVertexCount(), index_count });
     }
+
+    if (!partitionStaticMeshes(vertices, indices, infos, counts))
+    {
+        clear();
+        return false;
+    }
+    const size_t static_count = infos.size();
 
     // The indices go after the vertices in the data buffer
     const VkDeviceSize vertex_bytes = vertices.size() * sizeof(GERTVertex);
@@ -2391,8 +2391,8 @@ bool GEVulkanRTScene::build(irr::scene::ISceneNode* root,
     m_triangle_count = triangles;
     m_build_count++;
     updateDescriptorSet();
-    GE::logMessage(GLL_INFO, "GEVulkanRTScene: built %d geometries",
-        m_geometry_count);
+    GE::logMessage(GLL_INFO, "GEVulkanRTScene: %u static triangles in %u geometries and %u BLAS",
+        m_triangle_count, m_geometry_count, (unsigned)m_static_parts.size());
     return true;
 }   // build
 
