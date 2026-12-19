@@ -585,7 +585,7 @@ void GEVulkanShadowFBO::uploadDynamicData(VkCommandBuffer cmd,
 
 // ----------------------------------------------------------------------------
 void GEVulkanShadowFBO::render(VkCommandBuffer cmd,
-                               GEVulkanCamera* cam)
+                               GEVulkanCamera* cam, VkBuffer probe_field)
 {
     const bool vk_13 =
         m_vk->getPhysicalDeviceProperties().apiVersion >= VK_API_VERSION_1_3;
@@ -611,7 +611,12 @@ void GEVulkanShadowFBO::render(VkCommandBuffer cmd,
     scissor.extent.height = vp.height;
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    m_master_dc->updateDataDescriptorSets(m_vk, cam);
+    m_master_dc->updateDataDescriptorSets(m_vk, cam, probe_field);
+    for (auto& draw : m_shadow_draw_calls)
+    {
+        if (draw->getRenderState())
+            draw->updateDataDescriptorSets(m_vk, cam);
+    }
 
     if (!GEVulkanFeatures::supportsDynamicRendering())
     {
@@ -640,7 +645,6 @@ void GEVulkanShadowFBO::render(VkCommandBuffer cmd,
                     m_shadow_draw_calls[i]->bindAllMaterials(cmd);
                 else
                     rebind_base_vertex = true;
-                m_shadow_draw_calls[i]->updateDataDescriptorSets(m_vk, cam);
 
                 // Determine whether this layer must borrow from a bucket owner.
                 int bucket_owner = -1;
@@ -761,7 +765,6 @@ void GEVulkanShadowFBO::render(VkCommandBuffer cmd,
                 m_shadow_draw_calls[i]->bindAllMaterials(cmd);
             else
                 rebind_base_vertex = true;
-            m_shadow_draw_calls[i]->updateDataDescriptorSets(m_vk, cam);
 
             // Determine whether this layer must borrow from a bucket owner.
             int bucket_owner = -1;
