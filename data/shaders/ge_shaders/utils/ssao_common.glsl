@@ -15,6 +15,15 @@ layout(push_constant) uniform PushConstants
     ivec4 m_misc;
 } pc;
 
+// Exact algebraic 2 * getSurfelRadius(dist) when Surfel GI is active
+// (SURFEL_CELL_SIZE = 2.0, SURFEL_LEVELS = 8 -> max surfel radius = 128.0).
+float ssaoContactRadius(float dist)
+{
+    if (pc.m_params.y > 0.0)
+        return min(max(dist, pc.m_params.y) / pc.m_params.y, 256.0);
+    return 2.0 * pc.m_params.x;
+}
+
 #ifdef SHADER_STORAGE_IMAGE_EXTENDED_FORMATS
 #define SSAO_AO_FORMAT r8
 #else
@@ -23,6 +32,8 @@ layout(push_constant) uniform PushConstants
 
 // View space depth of the pixels without geometry (the sky)
 const float SSAO_SKY_Z = 1.0e6;
+// Packed sky sentinel for rgba16f half-res SSIL alpha channel
+const float SSIL_PACKED_SKY_Z = 65000.0;
 
 // Pixels of the rect at a level of the depth chain (x1 and y1 are exclusive)
 ivec4 ssaoLevelRect(ivec4 rect, int level)
