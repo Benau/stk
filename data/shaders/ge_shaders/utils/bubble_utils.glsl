@@ -1,3 +1,10 @@
+#if defined(RAY_QUERY_ENABLED) && defined(SPLIT)
+#define SURFEL_GI_FORWARD
+#include "surfel_gi_volume.glsl"
+#endif
+#include "surfel_gi_fog.glsl"
+#undef SURFEL_GI_FORWARD
+
 const float BUBBLE_REFLECTION_FADE_START = 25.0;
 const float BUBBLE_REFLECTION_FADE_END = 45.0;
 
@@ -47,14 +54,7 @@ vec4 finishBubble(BubbleData bubble, vec4 world_position,
     vec3 color = mix(bubble.color, reflection_color,
         bubble.reflection_weight);
     // Match transparent.frag's fog behavior
-    if (u_global_light.m_fog_density > 0.0)
-    {
-        vec3 xpos = (u_camera.m_view_matrix * world_position).xyz;
-        float fog = smoothstep(u_global_light.m_fog_range.x,
-            u_global_light.m_fog_range.y, length(xpos));
-        fog = min(fog, u_global_light.m_fog_color.a);
-        color = mix(color, u_global_light.m_fog_color.rgb, fog);
-    }
+    color = applyTransparentFog(color, world_position.xyz);
 
     // The alpha-blend pipeline expects premultiplied color
     return vec4(color * bubble.alpha, bubble.alpha);

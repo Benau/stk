@@ -44,5 +44,7 @@ void main()
     vec3 normal = (u_camera.m_view_matrix * vec4(world_normal, 0.0)).xyz;
     vec3 light = calculateLight(light_idx, diffuse_color, normal, xpos,
         eyedir, 1.0 - pbr.x, pbr.y, world_position.xyz);
+    if (hasFog())
+        light *= 1.0 - fogPathOpacity(length(xpos));
     o_color = vec4(light, 1.0);
 }

@@ -3,10 +3,15 @@ layout (set = 2, binding = 1) uniform samplerCube u_specular;
 layout (set = 2, binding = 3) uniform sampler2DArrayShadow u_shadow_map;
 
 #include "camera.glsl"
+#if defined(RAY_QUERY_ENABLED) && defined(SPLIT)
+#define SURFEL_GI_FORWARD
+#include "surfel_gi_volume.glsl"
+#endif
 #include "constants_utils.glsl"
 #include "spm_data.glsl"
 #include "pbr_utils.glsl"
 #include "global_light_data.glsl"
+#include "surfel_gi_fog.glsl"
 
 #include "pbr_light.glsl"
 #include "sun_direction.glsl"
@@ -145,20 +150,6 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
     return mixed_color;
 }
 
-// Exponential fog: the fog is added to the lit color (not mixed with it),
-// before tonemap
-vec3 handleFog(vec3 hdr, vec3 xpos)
-{
-    // xpos is the view space position, density is 0 if there is no fog
-    float fog_density = u_global_light.m_fog_density;
-    if (fog_density > 0.0)
-    {
-        float fog_factor = 1.0 - exp(-fog_density * length(xpos));
-        hdr += u_global_light.m_fog_color.rgb * fog_factor;
-    }
-    return hdr;
-}
-
 vec3 handlePBR(vec3 diffuse_color, vec3 pbr, vec4 world_position,
                vec3 world_normal)
 {
@@ -167,9 +158,14 @@ vec3 handlePBR(vec3 diffuse_color, vec3 pbr, vec4 world_position,
     vec3 normal = (u_camera.m_view_matrix * vec4(world_normal, 0.0)).xyz;
     float perceptual_roughness = 1.0 - pbr.x;
 
+    vec4 indirect = vec4(0.0);
+#ifdef SURFEL_GI_FORWARD
+    if (u_surfel_gi)
+        indirect = lookupVolume(world_position.xyz, world_normal, true);
+#endif
     vec3 mixed_color = handlePBRDeferred(diffuse_color, pbr, world_normal,
         eyedir, normal, perceptual_roughness, world_position, xpos.z, 1.0, 1.0,
-        vec4(0.0), false, vec4(0.0));
+        indirect, false, vec4(0.0));
 
     mixed_color += accumulateLights(u_global_light.m_light_count,
         diffuse_color, normal, xpos, eyedir, perceptual_roughness, pbr.y,

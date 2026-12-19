@@ -79,7 +79,8 @@ bool AnimatedProperty::update(double dt)
         case AnimatablePropery::FOG_COLOR:
         {
             Track* track = (Track*)m_data;
-            video::SColor color(255, (int)m_new_values[0], (int)m_new_values[1], (int)m_new_values[2]);
+            video::SColor color(track->getFogColor().getAlpha(), (int)m_new_values[0],
+                                (int)m_new_values[1], (int)m_new_values[2]);
             track->setFogColor(color);
             break;
         }

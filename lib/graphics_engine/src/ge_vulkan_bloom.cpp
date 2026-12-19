@@ -14,28 +14,15 @@ namespace GE
 namespace
 {
 // ----------------------------------------------------------------------------
-// How much of the upscaled smaller level is in the next bigger one: higher is
-// a wider bloom, lower is a thinner one. The final weight of level i of n is
-// (1 - b) * b^i (the last one has b^(n - 1)), so 0.42 with 3 levels is
-// 0.58 / 0.24 / 0.18, which is the 0.5 / 0.25 / 0.125 (normalized) of the
-// 512 / 256 / 128 textures of the OpenGL bloom (bloomblend.frag)
-const float UPSCALE_BLEND = 0.42f;
-// Levels of a viewport as high as REFERENCE_HEIGHT, 3 are as wide as the three
-// textures of the OpenGL bloom
-const int REFERENCE_LEVELS = 3;
-// Width of the whole bloom (and of the area which the threshold averages)
-// relative to the height of the viewport, 1.0 is the one which a viewport as
-// high as REFERENCE_HEIGHT has with the distance 1.0 between the taps of the
-// first 3 levels. It's the same at any resolution and render scale (the
-// distance of the taps and the number of levels are made from it), lower is
-// thinner and with more peak
-const float BLOOM_WIDTH = 0.6f;
-// How much of the final bloom is the horizontal streak, 0 disables it (and all
-// of its passes and images, the bloom is then the same as without the streak).
-// OpenGL adds the same amount of both (bloomblend.frag and lensblend.frag) so
-// 0.5 with the same total as OpenGL (BLOOM_INTENSITY of
-// deferred_convert_color.frag, which is for both of them together)
-const float STREAK_MIX = 0.5f;
+float bloomBlend(unsigned mip, unsigned levels)
+{
+    const float intensity = 0.15f;
+    const float boost = 0.7f;
+    const float curvature = 0.95f;
+    const float frequency = float(mip) / float(levels - 1);
+    const float response = 1.0f - std::pow(1.0f - frequency, 1.0f / (1.0f - curvature));
+    return intensity + (1.0f - intensity) * boost * response;
+}
 }   // anonymous namespace
 
 // ----------------------------------------------------------------------------
@@ -47,8 +34,6 @@ GEVulkanBloom::GEVulkanBloom(GEVulkanDriver* vk,
 {
     m_sets.fill(VK_NULL_HANDLE);
     m_levels.fill(NULL);
-    m_streak.fill(NULL);
-    m_streak_sets.fill(VK_NULL_HANDLE);
     try
     {
         // Same as the light scattering: no alpha is needed and the values are
@@ -68,21 +53,10 @@ GEVulkanBloom::GEVulkanBloom(GEVulkanDriver* vk,
 
         // The images stay in general layout forever
         initializeGeneralImages(m_levels.data(), m_levels.size());
-        if (STREAK_MIX > 0.0f)
-        {
-            for (unsigned i = 0; i < STREAK_LEVELS; i++)
-            {
-                m_streak[i] = new GEVulkanAttachmentTexture(vk,
-                    m_levels[i + 1]->getSize(), format, usage,
-                    VK_IMAGE_ASPECT_COLOR_BIT);
-            }
-            initializeGeneralImages(m_streak.data(), m_streak.size());
-        }
-
         createDescriptors(hdr);
         createBlurPipelines("blur_hdr_add.comp", m_layout,
-            blurModeBit(BM_BLOOM_PREFILTER) | blurModeBit(BM_DOWN) |
-            blurModeBit(BM_UP_ADD) | blurModeBit(BM_STREAK),
+            blurModeBit(BM_BLOOM_PREFILTER) | blurModeBit(BM_BLOOM_DOWN) |
+            blurModeBit(BM_UP_ADD),
             &m_blur_pipelines);
     }
     catch (...)
@@ -109,8 +83,6 @@ void GEVulkanBloom::destroy()
     if (m_layout != VK_NULL_HANDLE)
         vkDestroyDescriptorSetLayout(device, m_layout, NULL);
     for (GEVulkanAttachmentTexture* t : m_levels)
-        delete t;
-    for (GEVulkanAttachmentTexture* t : m_streak)
         delete t;
 }   // destroy
 
@@ -144,18 +116,9 @@ bool GEVulkanBloom::getRects(const GEVulkanDrawCall* dc,
 // ----------------------------------------------------------------------------
 void GEVulkanBloom::createDescriptors(GEVulkanAttachmentTexture* hdr)
 {
-    const bool streak = m_streak[0] != NULL;
     createImageDescriptorSetLayout(&m_layout, true);
-    createImageDescriptorPool(m_sets.size() +
-        (streak ? m_streak_sets.size() : 0), &m_pool, true);
-    allocateImageDescriptorSets(m_pool, m_layout, m_sets.size(),
-        m_sets.data());
-    if (streak)
-    {
-        allocateImageDescriptorSets(m_pool, m_layout, m_streak_sets.size(),
-            m_streak_sets.data());
-    }
-
+    createImageDescriptorPool(m_sets.size(), &m_pool, true);
+    allocateImageDescriptorSets(m_pool, m_layout, m_sets.size(), m_sets.data());
     // Linear for the filters of the blur
     VkSampler sampler = m_vk->getSampler(GVS_SKYBOX);
     // The finished hdr color, and then the level to the first one
@@ -178,32 +141,6 @@ void GEVulkanBloom::createDescriptors(GEVulkanAttachmentTexture* hdr)
             (VkImageView)m_levels[i - 1]->getTextureHandler(),
             VK_IMAGE_LAYOUT_GENERAL, true);
     }
-    if (!streak)
-        return;
-    for (unsigned i = 0; i < STREAK_LEVELS; i++)
-    {
-        // Horizontal blur
-        writeImageDescriptorSet(m_streak_sets[i],
-            (VkImageView)m_levels[i + 1]->getTextureHandler(), sampler,
-            VK_IMAGE_LAYOUT_GENERAL,
-            (VkImageView)m_streak[i]->getTextureHandler(),
-            VK_IMAGE_LAYOUT_GENERAL, true);
-        if (i + 1 < STREAK_LEVELS)
-        {
-            // Upscale
-            writeImageDescriptorSet(m_streak_sets[STREAK_LEVELS + i],
-                (VkImageView)m_streak[i + 1]->getTextureHandler(), sampler,
-                VK_IMAGE_LAYOUT_GENERAL,
-                (VkImageView)m_streak[i]->getTextureHandler(),
-                VK_IMAGE_LAYOUT_GENERAL, true);
-        }
-    }
-    // To the first level
-    writeImageDescriptorSet(m_streak_sets[2 * STREAK_LEVELS - 1],
-        (VkImageView)m_streak[0]->getTextureHandler(), sampler,
-        VK_IMAGE_LAYOUT_GENERAL,
-        (VkImageView)m_levels[0]->getTextureHandler(),
-        VK_IMAGE_LAYOUT_GENERAL, true);
 }   // createDescriptors
 
 // ----------------------------------------------------------------------------
@@ -220,16 +157,6 @@ bool GEVulkanBloom::render(VkCommandBuffer cmd,
         unsigned m_levels;
         // [0] is the rect of the viewport, [i + 1] is the rect of level i
         std::array<std::array<int32_t, 4>, MAX_LEVELS + 1> m_rects;
-        // How many of the levels [1, STREAK_LEVELS] have a streak (0 if
-        // disabled), and if the last one needs a downscale of its own
-        unsigned m_streak_levels = 0;
-        bool m_streak_extra_down = false;
-        // Distance of the taps of the horizontal blur
-        float m_streak_scale = 1.0f;
-        // Distance of the taps of the threshold and downscale, and of the
-        // dual filters of the levels (1.0 is the one of the original filters)
-        float m_prefilter_scale = 1.0f;
-        float m_blur_scale = 1.0f;
     };
     std::vector<Item> items;
     unsigned max_levels = 0;
@@ -248,38 +175,9 @@ bool GEVulkanBloom::render(VkCommandBuffer cmd,
         if (isEmptyRect(item.m_rects[1]))
             continue;
 
-        // The bloom is as wide as a fraction of the height of the viewport,
-        // each level more is twice as wide
-        // Every level is twice as wide as the previous one, so the number of
-        // them only gets as close as that (a power of 2) and the distance of
-        // the taps is the rest, like the glow outline and the light
-        // scattering do, so the width is proportional to the height of the
-        // viewport and doesn't jump or stay the same between the limits of
-        // the levels
-        const float k = item.m_viewport.m_height / REFERENCE_HEIGHT;
-        const float width = std::max(k, 0.0625f) * BLOOM_WIDTH;
-        int levels = (int)std::lround(REFERENCE_LEVELS + std::log2(width));
-        levels = std::min(std::max(levels, 3), (int)MAX_LEVELS);
-        while (levels > 1 && isEmptyRect(item.m_rects[levels]))
-            levels--;
-        item.m_levels = levels;
-        item.m_prefilter_scale = std::min(std::max(width, 0.25f), 2.0f);
-        item.m_blur_scale = std::min(std::max(
-            width / std::exp2((float)(levels - REFERENCE_LEVELS)), 0.25f),
-            2.0f);
-        if (m_streak[0] != NULL)
-        {
-            if (levels >= 2)
-                item.m_streak_levels = 1;
-            if (levels >= 3)
-                item.m_streak_levels = 2;
-            if (levels >= 3 && !isEmptyRect(item.m_rects[STREAK_LEVELS + 1]))
-                item.m_streak_levels = 3;
-            item.m_streak_extra_down = item.m_streak_levels == STREAK_LEVELS &&
-                levels < (int)STREAK_LEVELS + 1;
-            // Same width relative to the viewport as the levels
-            item.m_streak_scale = std::min(std::max(k, 0.5f), 2.0f);
-        }
+        item.m_levels = MAX_LEVELS;
+        while (item.m_levels > 1 && isEmptyRect(item.m_rects[item.m_levels]))
+            --item.m_levels;
         max_levels = std::max(max_levels, item.m_levels);
         items.push_back(item);
     }
@@ -306,11 +204,11 @@ bool GEVulkanBloom::render(VkCommandBuffer cmd,
     VkPipeline bound = VK_NULL_HANDLE;
     // Every level is dispatched for all the viewports, and then there is a
     // barrier (their areas never overlap)
-    // 1. Threshold and downscale of hdr to the first level
+    // 1. Downscale of hdr to the first level
     for (const Item& item : items)
     {
         dispatchBlur(cmd, m_blur_pipelines, &bound, m_sets[0], BM_BLOOM_PREFILTER,
-            item.m_rects[0], item.m_rects[1], item.m_prefilter_scale);
+            item.m_rects[0], item.m_rects[1], 1.0f);
     }
     // 2. The rest of the levels, each one is half of the previous one
     for (unsigned level = 1; level < max_levels; level++)
@@ -320,59 +218,10 @@ bool GEVulkanBloom::render(VkCommandBuffer cmd,
         {
             if (item.m_levels <= level)
                 continue;
-            dispatchBlur(cmd, m_blur_pipelines, &bound, m_sets[level], BM_DOWN,
-                item.m_rects[level], item.m_rects[level + 1],
-                item.m_blur_scale);
+            dispatchBlur(cmd, m_blur_pipelines, &bound, m_sets[level], BM_BLOOM_DOWN,
+                item.m_rects[level], item.m_rects[level + 1], 1.0f);
         }
     }
-    // 2b. The streak, from the levels as they are now (the next step changes
-    // them)
-    bool has_streak = false;
-    for (const Item& item : items)
-        has_streak = has_streak || item.m_streak_levels > 0;
-    if (has_streak)
-    {
-        bool extra_down = false;
-        for (const Item& item : items)
-            extra_down = extra_down || item.m_streak_extra_down;
-        if (extra_down)
-        {
-            computeToComputeBarrier(cmd, 0);
-            for (const Item& item : items)
-            {
-                if (!item.m_streak_extra_down)
-                    continue;
-                dispatchBlur(cmd, m_blur_pipelines, &bound, m_sets[STREAK_LEVELS],
-                    BM_DOWN, item.m_rects[STREAK_LEVELS],
-                    item.m_rects[STREAK_LEVELS + 1], item.m_blur_scale);
-            }
-        }
-        computeToComputeBarrier(cmd, 0);
-        for (const Item& item : items)
-        {
-            for (unsigned i = 0; i < item.m_streak_levels; i++)
-            {
-                dispatchBlur(cmd, m_blur_pipelines, &bound, m_streak_sets[i],
-                    BM_STREAK, item.m_rects[i + 2], item.m_rects[i + 2],
-                    item.m_streak_scale);
-            }
-        }
-        // Same as the up chain below, from the smallest to the first one
-        for (int i = (int)STREAK_LEVELS - 2; i >= 0; i--)
-        {
-            computeToComputeBarrier(cmd, 0);
-            for (const Item& item : items)
-            {
-                if (item.m_streak_levels <= (unsigned)i + 1)
-                    continue;
-                dispatchBlur(cmd, m_blur_pipelines, &bound,
-                    m_streak_sets[STREAK_LEVELS + i], BM_UP_ADD,
-                    item.m_rects[i + 3], item.m_rects[i + 2],
-                    item.m_blur_scale, UPSCALE_BLEND);
-            }
-        }
-    }
-
     // 3. Back up to the first level, from the smallest one of every viewport
     for (int level = (int)max_levels - 2; level >= 0; level--)
     {
@@ -384,22 +233,7 @@ bool GEVulkanBloom::render(VkCommandBuffer cmd,
             dispatchBlur(cmd, m_blur_pipelines, &bound,
                 m_sets[MAX_LEVELS + level], BM_UP_ADD,
                 item.m_rects[level + 2], item.m_rects[level + 1],
-                item.m_blur_scale, UPSCALE_BLEND);
-        }
-    }
-
-    // 3b. The streak goes in the first level
-    if (has_streak)
-    {
-        computeToComputeBarrier(cmd, 0);
-        for (const Item& item : items)
-        {
-            if (item.m_streak_levels == 0)
-                continue;
-            dispatchBlur(cmd, m_blur_pipelines, &bound,
-                m_streak_sets[2 * STREAK_LEVELS - 1], BM_UP_ADD,
-                item.m_rects[2], item.m_rects[1], item.m_blur_scale,
-                STREAK_MIX);
+                1.0f, bloomBlend(level + 1, item.m_levels));
         }
     }
 

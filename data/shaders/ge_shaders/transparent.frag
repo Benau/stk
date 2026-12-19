@@ -9,8 +9,13 @@ layout(location = 0) out vec4 o_color;
 #include "utils/sample_mesh_texture.glsl"
 #ifdef PBR_ENABLED
 #include "utils/camera.glsl"
+#if defined(RAY_QUERY_ENABLED) && defined(SPLIT)
+layout(location = 5) in vec3 f_normal;
+#define SURFEL_GI_FORWARD
+#include "utils/surfel_gi_volume.glsl"
+#endif
 #include "utils/global_light_data.glsl"
-#include "utils/unproject_position.glsl"
+#include "utils/surfel_gi_fog.glsl"
 #endif
 
 void main()
@@ -19,17 +24,20 @@ void main()
     vec3 mixed_color = color.xyz;
     float alpha = color.w;
 #ifdef PBR_ENABLED
-    mixed_color = convertColor(mixed_color);
-    // Linear fog, and the solid materials have exponential fog in
-    // handle_pbr.glsl
-    if (u_global_light.m_fog_density > 0.0)
+    #ifdef SURFEL_GI_FORWARD
+    if (u_surfel_gi)
     {
-        vec3 xpos = (u_camera.m_view_matrix * f_world_position).xyz;
-        float fog = smoothstep(u_global_light.m_fog_range.x,
-            u_global_light.m_fog_range.y, length(xpos));
-        fog = min(fog, u_global_light.m_fog_color.a);
-        mixed_color = mix(mixed_color, u_global_light.m_fog_color.rgb, fog);
+        vec3 normal = normalize(f_normal);
+        float sky_visibility;
+        vec4 indirect = lookupVolume(f_world_position.xyz, normal, true,
+            normal, sky_visibility);
+        // A gap in probe coverage can still lie inside an occluded room.
+        mixed_color *= mix(vec3(sky_visibility), indirect.rgb, indirect.a);
     }
+    #endif
+    mixed_color += 0.2 * color.rgb;
+    vec3 view_pos = (u_camera.m_view_matrix * f_world_position).xyz;
+    mixed_color = convertColor(handleFog(mixed_color, view_pos));
 #endif
     o_color = vec4(mixed_color * alpha, alpha);
 }

@@ -32,7 +32,7 @@ const uint BLUR_MODE_UP = 1;
 const uint BLUR_MODE_UP_ADD = 2;
 const uint BLUR_MODE_GAUSSIAN = 3;
 const uint BLUR_MODE_BLOOM_PREFILTER = 4;
-const uint BLUR_MODE_STREAK = 5;
+const uint BLUR_MODE_BLOOM_DOWN = 5;
 
 // The mode of the pipeline (a specialization constant, so the code of the other
 // modes is removed from it, which matters for the shader compiler of MoltenVK)
@@ -128,88 +128,26 @@ vec4 gaussian(vec2 center)
     sum += sampleSrc(center + dir * ob) * b;
     sum += sampleSrc(center - dir * 5.0) * w5;
     sum += sampleSrc(center + dir * 5.0) * w5;
-    return sum;
+    return sum / (GAUSSIAN_W0 + 2.0 * (a + b + w5));
 }
 
 // ----------------------------------------------------------------------------
-// Horizontal streak of the bloom (the lens flare of OpenGL, lensblend.frag, is
-// its bloom which is only blurred in this direction): a gaussian with sigma
-// 2.5 pixels of u_src (m_scale of them in distance, like the other modes) with
-// the same 7 taps as gaussian(), cut at 2 sigma, and weights which add up to
-// 1.0 so the energy of the source is the same
-const float STREAK_SIGMA = 2.5;
-
-float streakWeight(float i)
+vec3 karisGroup(vec3 color)
 {
-    return exp(-0.5 * i * i / (STREAK_SIGMA * STREAK_SIGMA));
+    vec3 display = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+    float luma = dot(display, vec3(0.2126, 0.7152, 0.0722));
+    return color / (1.0 + 0.25 * luma);
 }
 
-vec4 streak(vec2 center)
+vec2 bloomSourcePixel(vec2 center)
 {
-    const float w1 = streakWeight(1.0), w2 = streakWeight(2.0),
-        w3 = streakWeight(3.0), w4 = streakWeight(4.0),
-        w5 = streakWeight(5.0);
-    const float a = w1 + w2, b = w3 + w4;
-    const float oa = (1.0 * w1 + 2.0 * w2) / a;
-    const float ob = (3.0 * w3 + 4.0 * w4) / b;
-    const float total = 1.0 + 2.0 * (a + b + w5);
-    vec2 dir = vec2(pc.m_scale, 0.0);
-
-    vec4 sum = sampleSrc(center);
-    sum += sampleSrc(center - dir * oa) * a;
-    sum += sampleSrc(center + dir * oa) * a;
-    sum += sampleSrc(center - dir * ob) * b;
-    sum += sampleSrc(center + dir * ob) * b;
-    sum += sampleSrc(center - dir * 5.0) * w5;
-    sum += sampleSrc(center + dir * 5.0) * w5;
-    return sum / total;
+    vec2 uv = (center - vec2(pc.m_dst_rect.xy)) / vec2(pc.m_dst_rect.zw - pc.m_dst_rect.xy);
+    return mix(vec2(pc.m_src_rect.xy), vec2(pc.m_src_rect.zw), uv);
 }
 
-// ----------------------------------------------------------------------------
-// First level of the bloom: u_src is the finished hdr color, u_dst is half of
-// its size. All the pixels of the bright part of the 4x4 area (of every 2x2
-// pixels, so nothing is skipped at any resolution) go in by the 13 tap filter
-// of "Next Generation Post Processing in Call of Duty: Advanced Warfare", with
-// the weighting of Karis (the brightness of every group of 4 taps is divided
-// down) so one very bright pixel of hdr doesn't flicker when it moves.
-//
-// The threshold is the one of the OpenGL renderer (bloom.frag): the brightness
-// goes through smoothstep(LOW, HIGH, brightness) and the chromaticity stays
-// the same (the color is scaled), so what goes in the blur is never brighter
-// than 1.0 and keeps its saturation: a lamp of 20.0 and one of 2.0 both glow
-// orange, they don't turn white in the tonemap like what a subtracted
-// threshold (color - 1.0, which keeps all the energy of the hdr) adds to it.
-const float BLOOM_THRESHOLD_LOW = 1.0;
-const float BLOOM_THRESHOLD_HIGH = 3.0;
-
-vec3 bloomThreshold(vec3 c)
+vec4 bloomDown(vec2 center)
 {
-    float b = max(c.r, max(c.g, c.b));
-    float t = smoothstep(BLOOM_THRESHOLD_LOW, BLOOM_THRESHOLD_HIGH, b);
-    return c * (t / max(b, 0.0001));
-}
-
-// Threshold of one group of taps, then its weight of the average (Karis)
-void bloomAccumulate(inout vec3 sum, inout float total, vec3 group,
-                     float weight)
-{
-    vec3 c = bloomThreshold(group);
-    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    float w = weight / (1.0 + luma);
-    sum += c * w;
-    total += w;
-}
-
-vec4 bloomPrefilter(vec2 center)
-{
-    // The center of the 2x2 pixels of u_src, which is a corner between pixels
-    // so the taps at whole pixel offsets are bilinear averages of 2x2 pixels.
-    // The offsets are multiplied by m_scale (1.0 is the 4x4 pixels of the
-    // original filter) so the area which is averaged before the threshold has
-    // the same size relative to the viewport at any resolution: a thin bright
-    // line (the ring of a wheel) doesn't lose its peak in a bigger average of
-    // the pixels around it when there are more pixels
-    vec2 p = center * 2.0;
+    vec2 p = bloomSourcePixel(center);
     vec3 a = sampleSrc(p + vec2(-2.0, -2.0) * pc.m_scale).rgb;
     vec3 b = sampleSrc(p + vec2( 0.0, -2.0) * pc.m_scale).rgb;
     vec3 c = sampleSrc(p + vec2( 2.0, -2.0) * pc.m_scale).rgb;
@@ -227,17 +165,25 @@ vec4 bloomPrefilter(vec2 center)
     // The middle box has half of the weight and the four corner boxes (which
     // overlap) share the other half. No arrays: whole arrays are a problem for
     // the translation to MSL (MoltenVK)
-    vec3 sum = vec3(0.0);
-    float total = 0.0;
-    bloomAccumulate(sum, total, (d + e + i + j) * 0.25, 0.5);
-    bloomAccumulate(sum, total, (a + b + f + g) * 0.25, 0.125);
-    bloomAccumulate(sum, total, (b + c + g + h) * 0.25, 0.125);
-    bloomAccumulate(sum, total, (f + g + k + l) * 0.25, 0.125);
-    bloomAccumulate(sum, total, (g + h + l + m) * 0.25, 0.125);
-    return vec4(sum / total, 1.0);
+    vec3 inner = (d + e + i + j) * 0.125;
+    if (u_blur_mode == BLUR_MODE_BLOOM_PREFILTER)
+    {
+        vec3 filtered = karisGroup(inner);
+        filtered += karisGroup((a + b + f + g) * 0.03125);
+        filtered += karisGroup((b + c + g + h) * 0.03125);
+        filtered += karisGroup((f + g + k + l) * 0.03125);
+        filtered += karisGroup((g + h + l + m) * 0.03125);
+        return vec4(filtered, 1.0);
+    }
+    vec3 outer = (a + c + k + m) * 0.03125 + (b + f + h + l) * 0.0625;
+    return vec4(inner + outer + g * 0.125, 1.0);
 }
 
 // ----------------------------------------------------------------------------
+#ifdef BLUR_UP_ADD
+#include "bloom_tent.glsl"
+#endif
+
 void blurMain()
 {
     ivec2 dst = pc.m_dst_rect.xy + ivec2(gl_GlobalInvocationID.xy);
@@ -252,15 +198,14 @@ void blurMain()
 #ifdef BLUR_UP_ADD
     else if (u_blur_mode == BLUR_MODE_UP_ADD)
     {
-        result = mix(texelFetch(u_dst_read, dst, 0), dualUp(center),
-            pc.m_blend);
+        vec3 higher = texelFetch(u_dst_read, dst, 0).rgb;
+        vec3 lower = bloomTent(u_src, pc.m_src_rect, bloomSourcePixel(center));
+        result = vec4(mix(higher, lower, pc.m_blend), 1.0);
     }
 #endif
     else if (u_blur_mode == BLUR_MODE_GAUSSIAN)
         result = gaussian(center);
-    else if (u_blur_mode == BLUR_MODE_STREAK)
-        result = streak(center);
     else
-        result = bloomPrefilter(center);
+        result = bloomDown(center);
     imageStore(u_dst, dst, result);
 }

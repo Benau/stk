@@ -41,15 +41,11 @@ protected:
         BM_DOWN = 0,
         // Dual filter, the destination is twice the size of the source
         BM_UP,
-        // Same as BM_UP, but mixed with what the destination has already
         BM_UP_ADD,
         // One direction of a gaussian blur, the same size
         BM_GAUSSIAN,
-        // Threshold and downscale of the finished hdr color for bloom
         BM_BLOOM_PREFILTER,
-        // Horizontal gaussian blur (always, the direction is ignored) with
-        // weights which add up to 1.0, the same size, for the bloom streak
-        BM_STREAK,
+        BM_BLOOM_DOWN,
         BM_COUNT
     };
     // ------------------------------------------------------------------------
