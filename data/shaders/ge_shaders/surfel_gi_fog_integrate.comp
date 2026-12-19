@@ -1,0 +1,130 @@
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform FogView
+{
+    uint sources;
+    uint index;
+    uint has_map;
+    uint frame;
+    uint reset;
+    float steps;
+} fog_view;
+
+#define SURFEL_SET 2
+#define SURFEL_GI_FOG_LOOKUP
+#include "utils/camera.glsl"
+#include "utils/global_light_data.glsl"
+#include "utils/surfel_gi_volume.glsl"
+#include "utils/surfel_gi_fog.glsl"
+
+const int SURFEL_GI_FOG_CELLS = SURFEL_GI_FOG_GRID.x * SURFEL_GI_FOG_GRID.y * SURFEL_GI_FOG_SLICES;
+
+struct FogSliceSample
+{
+    uint indirect;
+    uint point;
+    uint sun_weight;
+};
+
+struct FogHistoryCamera
+{
+    mat4 prev_projection_view;
+    vec4 prev_camera_pos;
+    vec4 prev_viewport;
+    uvec4 prev_meta;
+};
+
+layout(std430, set = SURFEL_SET, binding = 15) readonly buffer FogHistory
+{
+    FogHistoryCamera fog_history_cameras[2][4];
+    FogSliceSample fog_history[];
+};
+
+uint fogHistoryIndex(uint bank, uint view, int offset)
+{
+    return (view * 2u + bank) * uint(SURFEL_GI_FOG_CELLS) + uint(offset);
+}
+
+vec3 fogRay(vec2 ndc)
+{
+    vec4 view_ray = u_camera.m_inverse_projection_matrix * vec4(ndc, 1.0, 1.0);
+    return normalize(mat3(u_camera.m_inverse_view_matrix) * (view_ray.xyz / view_ray.w));
+}
+
+void main()
+{
+    ivec2 column = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(column, SURFEL_GI_FOG_GRID)))
+        return;
+
+    uint bank = fog_view.frame & 1u;
+    vec2 half_cell = 1.0 / vec2(SURFEL_GI_FOG_GRID);
+    vec2 ndc = (vec2(column) + 0.5) * (2.0 * half_cell) - 1.0;
+    vec3 ray = fogRay(ndc);
+
+    vec3 sun = (fog_view.sources & 2u) != 0u ?
+        u_global_light.m_sun_color * fogSunPhase(ray) : vec3(0.0);
+
+    int x0 = max(column.x - 1, 0);
+    int x1 = column.x;
+    int x2 = min(column.x + 1, SURFEL_GI_FOG_GRID.x - 1);
+    int y0 = max(column.y - 1, 0);
+    int y1 = column.y;
+    int y2 = min(column.y + 1, SURFEL_GI_FOG_GRID.y - 1);
+
+    int column_offset = fogColumnOffset(column);
+    vec3 accum_indirect = vec3(0.0);
+    vec3 accum_point = vec3(0.0);
+    float accum_sun = 0.0;
+    float previous = 0.0;
+
+    for (int slice = 0; slice < SURFEL_GI_FOG_SLICES; ++slice)
+    {
+        float end = fogSliceDistance(slice + 1);
+        float progress = fogProgress(end);
+        float mass = max(progress - previous, 0.0);
+
+        // 3x3 separable tent filter [1,2,1] x [1,2,1] / 16 eliminates Nyquist
+        // froxel polka-dot/checkerboard aliasing without blurring across slices.
+        int slice_base = slice * SURFEL_GI_FOG_GRID.y;
+        int row0 = (slice_base + y0) * SURFEL_GI_FOG_GRID.x;
+        int row1 = (slice_base + y1) * SURFEL_GI_FOG_GRID.x;
+        int row2 = (slice_base + y2) * SURFEL_GI_FOG_GRID.x;
+
+        vec3 indirect = vec3(0.0);
+        vec3 point = vec3(0.0);
+        vec2 sun_weight = vec2(0.0);
+
+        const int offsets[9] = int[](
+            row0 + x0, row0 + x1, row0 + x2,
+            row1 + x0, row1 + x1, row1 + x2,
+            row2 + x0, row2 + x1, row2 + x2);
+        const float weights[9] = float[](
+            0.0625, 0.125, 0.0625,
+            0.125,  0.25,  0.125,
+            0.0625, 0.125, 0.0625);
+
+        for (int tap = 0; tap < 9; ++tap)
+        {
+            FogSliceSample s = fog_history[fogHistoryIndex(bank, fog_view.index, offsets[tap])];
+            float w = weights[tap];
+            indirect += unpackSurfelGIRGB(s.indirect) * w;
+            point += unpackSurfelGIRGB(s.point) * w;
+            sun_weight += unpackHalf2x16(s.sun_weight) * w;
+        }
+
+        // Energy-conserving Beer-Lambert analytical slice integration
+        // (Hillaire 2015 / Frostbite): store cumulative in-scattered radiance
+        // directly at the far boundary of each slice.
+        accum_indirect += indirect * mass;
+        accum_point += point * mass;
+        accum_sun += sun_weight.x * mass;
+
+        vec3 direct = accum_point + sun * accum_sun;
+        vec3 incident = accum_indirect * u_global_light.m_fog_coverage + direct * u_global_light.m_fog_scatter_ratio;
+        if (fog_view.index < volume_info.w)
+            fog_data[surfelGIFogOffset(fog_view.index) + uint(column_offset + slice)] = packSurfelGIRGB(incident);
+
+        previous = progress;
+    }
+}
