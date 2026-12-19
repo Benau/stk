@@ -10,7 +10,6 @@ layout(set = 0, binding = 2, r32f) uniform writeonly image2D u_level0;
 layout(set = 0, binding = 3, r32f) uniform writeonly image2D u_level1;
 
 #include "utils/camera.glsl"
-#include "utils/unproject_position.glsl"
 
 float linearDepth(ivec2 pixel)
 {
@@ -20,14 +19,14 @@ float linearDepth(ivec2 pixel)
     // Reverse z
     if (depth == 0.0)
         return SSAO_SKY_Z;
-    vec3 pos = getPosFromUVDepth(vec3(vec2(pixel) + 0.5, depth),
-        u_camera.m_viewport, u_camera.m_inverse_projection_matrix);
-    return abs(pos.z);
+    vec2 zw = u_camera.m_inverse_projection_matrix[2].zw * depth +
+              u_camera.m_inverse_projection_matrix[3].zw;
+    return abs(zw.x / zw.y);
 }
 
 void main()
 {
-    const ivec4 half_rect = ssaoHalfRect(pc.m_rect);
+    const ivec4 half_rect = ivec4(pc.m_rect.xy >> 1, (pc.m_rect.zw + 1) >> 1);
     const ivec2 block = half_rect.xy + ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(block, half_rect.zw)))
         return;
@@ -43,6 +42,6 @@ void main()
             all(lessThan(pixel, pc.m_rect.zw)))
             imageStore(u_level0, pixel, vec4(z[i]));
     }
-    imageStore(u_level1, block,
-        vec4(ssaoDepthFilter(z[0], z[1], z[2], z[3])));
+    if (all(greaterThanEqual(block * 2, pc.m_rect.xy)) && all(lessThan(block, imageSize(u_level1))))
+        imageStore(u_level1, block, vec4(ssaoDepthFilter(z[0], z[1], z[2], z[3], ssaoContactRadius(z[0]))));
 }
