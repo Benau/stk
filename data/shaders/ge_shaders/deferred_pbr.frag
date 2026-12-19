@@ -41,8 +41,8 @@ layout(push_constant) uniform Constants
 
 #ifdef SPLIT
 // ----------------------------------------------------------------------------
-// The stochastic reflection of a pixel (u_stochastic_reflection, see
-// utils/stochastic_reflection.glsl), the radiance premultiplied by its
+// The specular GI of a pixel (u_specular_gi, see
+// utils/specular_gi.glsl), the radiance premultiplied by its
 // coverage. The target is half size and its texel t is the reflection of the
 // pixel 2t, so an even pixel is at a texel and an odd one half way between 2
 // (or 4): the bilinear weights of the texels around the pixel, times an edge
@@ -51,7 +51,7 @@ layout(push_constant) uniform Constants
 // surface (in front or behind, or a pixel which reflects nothing) is never
 // mixed in. found is false if no texel is of this surface (the specular IBL is
 // used then)
-vec4 getStochasticReflection(ivec2 pixel, vec3 xpos, vec3 normal,
+vec4 getSpecularGI(ivec2 pixel, vec3 xpos, vec3 normal,
                              vec3 world_normal, out bool found)
 {
     ivec2 base = pixel / 2;
@@ -92,7 +92,7 @@ vec4 getStochasticReflection(ivec2 pixel, vec3 xpos, vec3 normal,
     }
     found = weight_sum > 1e-4;
     return found ? sum / weight_sum : vec4(0.0);
-}   // getStochasticReflection
+}   // getSpecularGI
 #endif
 
 void main()
@@ -123,9 +123,9 @@ void main()
     if (u_solid_reflection_image && u_push_constants.m_solid_reflection != 0u &&
         pbr.x >= SOLID_REFLECTION_MIN_GLOSS)
     {
-        if (u_stochastic_reflection)
+        if (u_specular_gi)
         {
-            reflection = getStochasticReflection(ivec2(gl_FragCoord.xy), xpos,
+            reflection = getSpecularGI(ivec2(gl_FragCoord.xy), xpos,
                 normal, world_normal, has_reflection);
         }
         else

@@ -29,7 +29,7 @@ vec3 gtaoMultiBounce(float visibility, vec3 albedo)
 // used with u_surfel_gi
 // solid_reflection is the specular radiance of GEVulkanSolidReflection (the
 // traced color mixed with the specular IBL), it replaces the specular IBL if
-// has_solid_reflection. With u_stochastic_reflection it's the traced radiance
+// has_solid_reflection. With u_specular_gi it's the traced radiance
 // premultiplied by its coverage (alpha), the rest is the specular IBL
 // (alpha is unused otherwise)
 vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
@@ -66,7 +66,7 @@ vec3 handlePBRDeferred(vec3 diffuse_color, vec3 pbr, vec3 world_normal,
     // nothing is traced)
     if (has_solid_reflection)
     {
-        if (u_stochastic_reflection)
+        if (u_specular_gi)
         {
             radiance = solid_reflection.rgb + radiance *
                 (1.0 - solid_reflection.a);

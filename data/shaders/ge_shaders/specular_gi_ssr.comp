@@ -1,4 +1,4 @@
-// Screen space stochastic reflection of the solid materials
+// Screen space specular GI of the solid materials
 // (GEVulkanSolidReflection, see utils/specular_gi.glsl), one thread
 // per glossy texel of the list: samples of the lobe of the specular BRDF are
 // traced over the depth buffer (SOLID_REFLECTION_SSR_FAST) or the HiZ depth,
@@ -28,9 +28,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // After the samplers of GVDFP_HDR, see GEVulkanDeferredFBOSplit
 #define SOLID_REFLECTION_BINDING 7
 // The length of the rays for the temporal filter, after the list
-#define STOCHASTIC_REFLECTION_RAY_LENGTH_BINDING 9
-#define STOCHASTIC_REFLECTION_SURFACE
-#define STOCHASTIC_REFLECTION_TRACE
+#define SPECULAR_GI_RAY_LENGTH_BINDING 9
+#define SPECULAR_GI_SURFACE
+#define SPECULAR_GI_TRACE
 
 layout(set = 0, binding = 0) uniform sampler2D u_history;
 layout(set = 0, binding = 1) uniform sampler2DShadow u_depth_shadow;
@@ -48,7 +48,7 @@ const uint u_hiz_iterations =
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ400 ? 400u :
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ200 ? 200u :
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ100 ? 100u : 0u;
-// The rays of the roughest surface (see getStochasticReflectionRays), more
+// The rays of the roughest surface (see getSpecularGIRays), more
 // with a longer trace (2 per thread of the texel at most)
 const uint u_max_rays =
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ400 ? 16u :
@@ -63,7 +63,7 @@ const uint u_max_rays =
 #include "utils/specular_gi.glsl"
 
 // ----------------------------------------------------------------------------
-float traceStochasticReflectionRay(StochasticReflectionSurface surface,
+float traceSpecularGIRay(SpecularGISurface surface,
                                    ivec2 pixel, vec3 direction, out vec3 hdr,
                                    out float hit_distance, out bool moving)
 {
@@ -125,4 +125,4 @@ float traceStochasticReflectionRay(StochasticReflectionSurface surface,
         hit_depth), u_camera.m_viewport, u_camera.m_inverse_projection_matrix),
         surface.m_view_position);
     return clamp(weight, 0.0, 1.0);
-}   // traceStochasticReflectionRay
+}   // traceSpecularGIRay
