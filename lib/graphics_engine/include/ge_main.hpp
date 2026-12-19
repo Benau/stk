@@ -162,6 +162,12 @@ struct GERayTracingConfig
     // lighting shader (compiled out if it's none) so it needs the render
     // target to be created again if it changes
     unsigned m_gi_debug_view;
+    // A new surfel is moved a little along the normal of its surface (a part
+    // of its radius), so it doesn't sink into the edges and the thin features
+    // of the geometry where the normal of the vertices is not the one of the
+    // triangle. It's read when a surfel spawns, so it can be changed at any
+    // time (the surfels which exist are not moved)
+    bool m_gi_spawn_bias;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -177,6 +183,7 @@ struct GERayTracingConfig
         m_gi_frame_cache = true;
         m_gi_profile = false;
         m_gi_debug_view = 0;
+        m_gi_spawn_bias = false;
     }
 };
 enum GEShadowType : unsigned

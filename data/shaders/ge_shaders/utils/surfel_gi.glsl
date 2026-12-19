@@ -66,11 +66,20 @@ layout(push_constant) uniform SurfelPushConstants
     // The list of u_trace_lists which surfel_gi_trace.comp traces with the
     // frame cache (SURFEL_TRACE_*)
     uint m_trace_list;
+    // SURFEL_OPTION_* bits
+    uint m_options;
 } pc;
 
 // The frame cache, the irradiance which doesn't change anymore is reused (see
 // above)
 const uint SURFEL_CACHE_FRAME = 1u;
+
+// Bits of pc.m_options
+// A new surfel is moved along its normal by getSurfelSpawnBias()
+const uint SURFEL_OPTION_SPAWN_BIAS = 1u;
+// The part of its radius, so it still covers the pixels of its surface (they
+// are in the plane of the surfel up to half of the radius)
+const float SURFEL_SPAWN_BIAS = 0.04;
 // The history of surfel_gi_apply.comp was written by the last frame, with the
 // cameras of u_prev_cameras
 const uint SURFEL_CACHE_HISTORY = 2u;
@@ -258,6 +267,12 @@ float getSurfelRadius(float camera_distance)
         (SURFEL_CELL_SIZE / (4.0 * SURFEL_LEVEL_DISTANCE));
     return min(radius,
         getSurfelCellSize(getSurfelLevel(camera_distance)) * 0.5);
+}
+
+// How far a new surfel is moved along the normal of its surface
+float getSurfelSpawnBias(float radius)
+{
+    return radius * SURFEL_SPAWN_BIAS;
 }
 
 // The largest radius of a surfel which can touch a position at a distance from

@@ -538,6 +538,14 @@ void spawnSurfel(SurfelPixel p, SurfelGather g)
         p.m_position, position, normal))
         return;
     float camera_distance = getSurfelCameraDistance(position);
+    // The position, the cell and the radius are the ones of the moved surfel,
+    // like the ones which the update pass computes for it
+    if ((pc.m_options & SURFEL_OPTION_SPAWN_BIAS) != 0u)
+    {
+        position += normal * getSurfelSpawnBias(
+            getSurfelRadius(camera_distance));
+        camera_distance = getSurfelCameraDistance(position);
+    }
     if (!trySpawnSurfelInCell(getSurfelCell(position,
         getSurfelLevel(camera_distance))))
         return;

@@ -95,6 +95,8 @@ private:
         // The list of the surfels which surfel_gi_trace.comp traces with the
         // frame cache (TRACE_*)
         uint32_t m_trace_list;
+        // OPTION_* bits
+        uint32_t m_options;
     };
     static_assert(sizeof(SurfelPushConstants) <= 128, "The push constants "
         "which every device has");
@@ -107,6 +109,13 @@ private:
         // The converged surfels whose turn it is to trace
         TRACE_CONVERGED,
         TRACE_LIST_COUNT
+    };
+
+    // Bits of m_options of the push constants
+    enum : uint32_t
+    {
+        // GERayTracingConfig::m_gi_spawn_bias
+        OPTION_SPAWN_BIAS = 1
     };
 
     // Bits of m_cache of the push constants

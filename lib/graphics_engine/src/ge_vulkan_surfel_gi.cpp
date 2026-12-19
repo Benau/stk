@@ -720,6 +720,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
 
     SurfelPushConstants pc = {};
     pc.m_frame = ++m_frame;
+    if (getGEConfig()->m_ray_tracing.m_gi_spawn_bias)
+        pc.m_options |= OPTION_SPAWN_BIAS;
     // The time of the frame, at most a tenth of a second (a hitch, or the
     // first frame) so a long pause doesn't fill in everything at once
     const uint64_t now = getMonoTimeMs();
