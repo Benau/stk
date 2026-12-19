@@ -12,7 +12,7 @@
 // and it's rejected on the sky, on a back face and on the pixel itself (the
 // trace over the depth buffer always ends somewhere, the FFX_SSSR_ValidateHit
 // of FidelityFX SSSR). The main is the one of utils/specular_gi.glsl
-// (8 threads trace the rays of a texel).
+// (one thread traces all rays of its texel).
 //
 // Set 0 is the one of GEVulkanHiZDepth::getRenderingDescriptorSet() (same
 // layout as the displace pass, the first image is the history instead of the
@@ -31,12 +31,17 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define SPECULAR_GI_RAY_LENGTH_BINDING 9
 #define SPECULAR_GI_SURFACE
 #define SPECULAR_GI_TRACE
+#define SPECULAR_GI_SSSR
 
 layout(set = 0, binding = 0) uniform sampler2D u_history;
 layout(set = 0, binding = 1) uniform sampler2DShadow u_depth_shadow;
 layout(set = 0, binding = 2) uniform sampler2D u_hiz_depth;
+layout(set = 2, binding = 0) uniform sampler2D u_color;
 layout(set = 2, binding = 1) uniform sampler2D u_normal;
 layout(set = 2, binding = 2) uniform sampler2D u_depth;
+layout(set = 2, binding = 3) uniform sampler2D u_ssao_texture;
+layout(set = 2, binding = 5) uniform sampler2D u_surfel_gi_texture;
+layout(set = 3, binding = 2) uniform samplerCube u_skybox;
 // Level 0 of the trace target
 layout(set = SOLID_REFLECTION_SET, binding = SOLID_REFLECTION_BINDING,
     rgba16f) uniform writeonly image2D u_trace;
@@ -49,12 +54,17 @@ const uint u_hiz_iterations =
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ200 ? 200u :
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ100 ? 100u : 0u;
 // The rays of the roughest surface (see getSpecularGIRays), more
-// with a longer trace (2 per thread of the texel at most)
+// with a longer trace
 const uint u_max_rays =
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ400 ? 16u :
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ200 ? 12u :
     u_solid_reflection == SOLID_REFLECTION_SSR_HIZ100 ? 8u : 4u;
 #include "utils/pbr_utils.glsl"
+#ifdef RAY_QUERY_ENABLED
+#define SURFEL_GI_FORWARD
+#include "utils/surfel_gi_volume.glsl"
+#endif
+#include "utils/surfel_gi_specular.glsl"
 #include "utils/unproject_position.glsl"
 #include "../utils/decodeNormal.frag"
 
@@ -69,7 +79,6 @@ float traceSpecularGIRay(SpecularGISurface surface,
 {
     hdr = vec3(0.0);
     hit_distance = 0.0;
-    // The g-buffer doesn't tell which pixels move
     moving = false;
     // The trace is in view space
     vec3 reflected = (u_camera.m_view_matrix * vec4(direction, 0.0)).xyz;
@@ -98,8 +107,8 @@ float traceSpecularGIRay(SpecularGISurface surface,
     // Never outside of the viewport (the area of the camera, with splitscreen
     // it's a part of the FBO)
     vec2 viewport_coords = (coords - viewport_offset) / viewport_scale;
-    if (viewport_coords.x < 0. || viewport_coords.x > 1. ||
-        viewport_coords.y < 0. || viewport_coords.y > 1.)
+    if (viewport_coords.x < 0. || viewport_coords.x >= 1. ||
+        viewport_coords.y < 0. || viewport_coords.y >= 1.)
         return 0.0;
 
     ivec2 hit_pixel = clamp(ivec2(coords * u_camera.m_screensize.xy),
@@ -107,7 +116,7 @@ float traceSpecularGIRay(SpecularGISurface surface,
     // The ray didn't leave the pixel, it's an immediate self reflection
     if (all(lessThanEqual(abs(hit_pixel - pixel), ivec2(1))))
         return 0.0;
-    // The sky has no radiance of a surface, the IBL is the environment
+    // A sky pixel has no screen-space hit.
     float hit_depth = texelFetch(u_depth, hit_pixel, 0).x;
     if (hit_depth == 0.0)
         return 0.0;
@@ -119,10 +128,61 @@ float traceSpecularGIRay(SpecularGISurface surface,
         viewport_offset), cosine, hit_normal.z, 1.0);
     if (weight <= 0.0)
         return 0.0;
-    // The history has one level, there are no derivatives in a compute shader
-    hdr = inverseConvertColor(textureLod(u_history, coords, 0.0).rgb);
-    hit_distance = distance(getPosFromUVDepth(vec3(vec2(hit_pixel) + 0.5,
-        hit_depth), u_camera.m_viewport, u_camera.m_inverse_projection_matrix),
-        surface.m_view_position);
+    vec3 hit_position = getPosFromUVDepth(vec3(vec2(hit_pixel) + 0.5,
+        hit_depth), u_camera.m_viewport, u_camera.m_inverse_projection_matrix);
+    hit_distance = distance(hit_position, surface.m_view_position);
+    vec4 material = texelFetch(u_color, hit_pixel, 0);
+    vec3 emission = 4.0 * material.rgb * (material.a * material.a);
+    // Compact-list devices and the non-temporal mode can still use the
+    // color history supplied by the SSR pass.
+    if (u_reflection_list.m_write_surface == 0u || u_reflection_list.m_frame == 0u)
+    {
+        hdr = max(inverseConvertColor(texelFetch(u_history, hit_pixel, 0).rgb), emission);
+        return clamp(weight, 0.0, 1.0);
+    }
+    vec3 world_hit = (u_camera.m_inverse_view_matrix * vec4(hit_position, 1.0)).xyz;
+    vec4 previous = u_reflection_list.m_previous_projection_view * vec4(world_hit, 1.0);
+    float history_weight = 0.0;
+    if (u_reflection_list.m_read_surface != 0u && previous.w > 0.0)
+    {
+        vec3 ndc = previous.xyz / previous.w;
+        vec2 p = u_camera.m_viewport.xy + (0.5 * ndc.xy + 0.5) * u_camera.m_viewport.zw;
+        ivec4 rect = getSpecularGIRect(u_camera.m_viewport);
+        if (ndc.z > 0.0 && ndc.z <= 1.0 && all(greaterThanEqual(p, vec2(rect.xy))) &&
+            all(lessThan(p, vec2(rect.zw))))
+        {
+            ivec2 base = ivec2(floor(p - 0.5));
+            vec2 f = fract(p - 0.5);
+            int width = textureSize(u_depth, 0).x;
+            for (int i = 0; i < 4; ++i)
+            {
+                ivec2 offset = ivec2(i & 1, i >> 1);
+                ivec2 tap = base + offset;
+                if (any(lessThan(tap, rect.xy)) || any(greaterThanEqual(tap, rect.zw)))
+                    continue;
+                uint index = u_reflection_list.m_read_surface + uint(tap.y * width + tap.x);
+                vec2 old = unpackHalf2x16(u_reflection_list.m_texels[index]);
+                // The hit must have had the same depth and emissive material.
+                // Otherwise the old color can belong to a kart which moved.
+                if (old.x == 0.0 || abs(old.x - ndc.z) > max(1e-7, 0.01 * ndc.z) ||
+                    abs(old.y - material.a) > 1.5 / 255.0)
+                    continue;
+                vec2 w = mix(1.0 - f, f, vec2(offset));
+                float contribution = w.x * w.y;
+                hdr += contribution * inverseConvertColor(texelFetch(u_history, tap, 0).rgb);
+                history_weight += contribution;
+            }
+        }
+    }
+    if (history_weight < 0.999)
+    {
+        // Newly visible geometry has no previous lighting. Use its current
+        // emission and available indirect diffuse light for the missing taps.
+        vec3 diffuse = u_surfel_gi ? texelFetch(u_surfel_gi_texture, hit_pixel, 0).rgb *
+            (1.0 - hit_normal.w) * material.rgb : vec3(0.0);
+        hdr += (1.0 - history_weight) * (emission + diffuse);
+    }
+    hdr = max(hdr, emission);
+    moving = history_weight < 0.5;
     return clamp(weight, 0.0, 1.0);
 }   // traceSpecularGIRay

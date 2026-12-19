@@ -1,5 +1,5 @@
 // The specular GI of the glossy solid materials
-// (GEVulkanSolidReflection with GEConfig::m_stochastic_reflection), shared by
+// (GEVulkanSolidReflection with GEConfig::m_specular_gi), shared by
 // its passes. It's the algorithm of FidelityFX SSSR: a rough surface doesn't
 // reflect a single mirror ray, a few samples of the lobe of its specular BRDF
 // (a GGX visible normal distribution) are traced and their radiance is stored
@@ -20,11 +20,8 @@
 //              traced)
 //   trace    : the texels of the list (indirect dispatch), a few rays each
 //              (more for a rougher surface, one for a mirror), into level 0
-//              of the trace target. The rays of a texel are traced by 8
-//              threads (SPECULAR_GI_THREADS) at the same time and
-//              summed: a trace is latency bound, a thread which traces its
-//              rays one after another waits for each of them (3 times slower
-//              with the ray traced scene, twice with 400 iterations of HiZ)
+//              of the trace target. SSSR packs neighboring texels into the
+//              same group; the scene ray tracer uses 8 threads per texel.
 //   mipmap   : specular_gi_mipmap.comp, levels 1 to 3 of the trace
 //              target, the average of the glossy texels only
 //   resolve  : specular_gi_resolve.comp, the texels of the list
@@ -32,8 +29,7 @@
 //              filter of the trace (the
 //              prefilter of the reflection denoiser of FidelityFX, DNSR),
 //              into the resolved target which the lighting pass reads
-//   temporal : specular_gi_temporal.comp, with the frame cache
-//              (GEConfig::m_frame_cache) only, the texels of the list: the
+//   temporal : specular_gi_temporal.comp, the texels of the list: the
 //              resolved trace is mixed with the history of the last frames
 //              (the reprojection and the temporal resolve of FidelityFX DNSR,
 //              see there), the resolve writes into another target then and
@@ -44,9 +40,8 @@
 // The trace target stores the radiance premultiplied by its coverage (rgb *
 // alpha, the alpha is the confidence of the rays over their count) so the
 // averages of the mipmap and the resolve are the averages of the radiance
-// weighted by the coverage, and the lighting pass mixes the specular IBL of
-// the pixel with the reflection by the coverage at full resolution (a ray
-// without a hit is the environment, the prefiltered IBL has no noise). It
+// weighted by the coverage. Screen-space rays fill their missing radiance
+// from the skybox; a surfel estimate carries its own coverage. It
 // needs the alpha, so the targets are RGBA16F (half size: 2 bytes per pixel
 // of the screen).
 //
@@ -83,15 +78,17 @@ const int SPECULAR_GI_LEVELS = 4;
 // GEVulkanPostProcessing)
 const float SPECULAR_GI_REFERENCE_HEIGHT = 1080.0;
 
-// Threads which trace the rays of a texel together, the y of the indirect
-// dispatch of the trace (a group of 64 threads has 64 / 8 texels, so the 8
-// groups in y have the 64 texels of the x of the dispatch)
-const uint SPECULAR_GI_THREADS = 8u;
+// Threads per texel: SSSR uses the resolve dispatch, RT the wider trace dispatch.
+#ifdef SPECULAR_GI_SSSR
+const uint SPECULAR_GI_THREADS = 1u;
+#else
+const uint SPECULAR_GI_THREADS = 4u;
+#endif
 
 // The glossy texels (packSpecularGITexel), m_trace_dispatch is the
 // indirect dispatch of the trace (x groups of 64 texels, y is
-// SPECULAR_GI_THREADS) and m_resolve_dispatch the one of the
-// resolve and the temporal filter (x groups of 64 texels, one thread each). y
+// 8 for RT) and m_resolve_dispatch the one of the screen-space trace,
+// resolve and temporal filter (x groups of 64 texels, one thread each). y
 // and z are written by GEVulkanSpecularGI before the classify, and
 // m_frame: the frame of the temporal filter, never 0, or 0 without it (the
 // rays of a texel are the same in every frame then)
@@ -102,6 +99,11 @@ layout(std430, set = SOLID_REFLECTION_SET,
     uint m_trace_dispatch[3];
     uint m_resolve_dispatch[3];
     uint m_frame;
+    mat4 m_previous_projection_view;
+    // Offsets in m_texels to the full-resolution SSR hit surfaces. Zero
+    // disables reads or writes. The glossy list occupies the first region.
+    uint m_read_surface;
+    uint m_write_surface;
     uint m_texels[];
 } u_reflection_list;
 
@@ -152,7 +154,7 @@ bool isSpecularGITexel(ivec2 texel, ivec4 rect, sampler2D normal,
     ivec2 pixel = getSpecularGIPixel(texel);
     if (any(lessThan(pixel, rect.xy)) || any(greaterThanEqual(pixel, rect.zw)))
         return false;
-    return texelFetch(normal, pixel, 0).z >= SOLID_REFLECTION_MIN_GLOSS &&
+    return tracesSpecularGI(texelFetch(normal, pixel, 0).z) &&
         texelFetch(depth, pixel, 0).x != 0.0;
 }   // isSpecularGITexel
 
@@ -165,23 +167,12 @@ ivec4 getSpecularGIRect(vec4 viewport)
 }   // getSpecularGIRect
 
 // ----------------------------------------------------------------------------
-// The reflection fades in from the lowest gloss which reflects, so a surface
-// of a gloss just above it doesn't switch from the IBL to the traced
-// radiance (the coverage is multiplied by it)
-float getSpecularGIFade(float gloss)
-{
-    return smoothstep(SOLID_REFLECTION_MIN_GLOSS,
-        SOLID_REFLECTION_MIN_GLOSS + 0.1, gloss);
-}   // getSpecularGIFade
-
-// ----------------------------------------------------------------------------
 // Rays of a texel: the lobe of a mirror is a single direction, one ray has all
-// of it, the roughest surface which reflects (perceptual roughness 0.5) gets
-// max_rays
+// of it, the roughest surface traced by SSSR gets max_rays
 uint getSpecularGIRays(float perceptual_roughness, uint max_rays)
 {
     float rays = ceil(float(max_rays) * perceptual_roughness /
-        (1.0 - SOLID_REFLECTION_MIN_GLOSS));
+        SPECULAR_GI_MAX_TRACE_ROUGHNESS);
     return clamp(uint(rays), 1u, max_rays);
 }   // getSpecularGIRays
 
@@ -198,6 +189,7 @@ uvec2 hashSpecularGI(uvec2 v)
     v ^= v >> 16u;
     return v;
 }   // hashSpecularGI
+
 
 // ----------------------------------------------------------------------------
 // The i-th uniform point in [0, 1)² of the rays of a texel: the R2 sequence
@@ -299,12 +291,8 @@ struct SpecularGISum
     float m_distance;
     // The confidence of the hits on a node which can move
     float m_moving;
-#ifdef SPECULAR_GI_KARIS
-    // m_radiance with every ray weighted by 1 / (1 + its luminance) (the
-    // Karis average, see addSpecularGIRay), and the sum of the
-    // weights of all rays, hits and misses
-    vec4 m_karis;
-    float m_karis_weight;
+#ifdef SPECULAR_GI_SSSR
+    vec3 m_sky;
 #endif
 };
 
@@ -313,19 +301,12 @@ void addSpecularGIRay(inout SpecularGISum sum,
                                 vec3 radiance, float confidence,
                                 float hit_distance, bool moving)
 {
-    // A float target can't store more than 65504, a hit can be brighter
-    // (an emissive surface, the sun)
-    vec3 hit = min(radiance, vec3(1024.0));
+    // Clamp extreme emissive/sun spikes while preserving HDR highlights
+    vec3 hit = min(max(radiance, vec3(0.0)), vec3(32.0));
     sum.m_radiance += vec4(hit * confidence, confidence);
     sum.m_rays += 1.0;
     sum.m_distance += hit_distance * confidence;
     sum.m_moving += moving ? confidence : 0.0;
-#ifdef SPECULAR_GI_KARIS
-    float hit_weight = confidence / (1.0 + dot(hit,
-        vec3(0.2126, 0.7152, 0.0722)));
-    sum.m_karis += vec4(hit, 1.0) * hit_weight;
-    sum.m_karis_weight += hit_weight + (1.0 - confidence) * 1.0;
-#endif
 }   // addSpecularGIRay
 
 // ----------------------------------------------------------------------------
@@ -344,19 +325,12 @@ float getSpecularGIRayLength(SpecularGISum sum)
 
 // ----------------------------------------------------------------------------
 // The output of the trace of a texel: the average radiance premultiplied by
-// the coverage and the coverage, both faded by the gloss
-vec4 getSpecularGIOutput(SpecularGISum sum, float gloss)
+// the coverage and the coverage
+vec4 getSpecularGIOutput(SpecularGISum sum)
 {
     if (sum.m_rays <= 0.0)
         return vec4(0.0);
-#ifdef SPECULAR_GI_KARIS
-    if (sum.m_karis_weight <= 0.0)
-        return vec4(0.0);
-    return sum.m_karis * (getSpecularGIFade(gloss) /
-        sum.m_karis_weight);
-#else
-    return sum.m_radiance * (getSpecularGIFade(gloss) / sum.m_rays);
-#endif
+    return sum.m_radiance / sum.m_rays;
 }   // getSpecularGIOutput
 
 #ifdef SPECULAR_GI_SURFACE
@@ -371,7 +345,6 @@ struct SpecularGISurface
     vec3 m_view_eyedir;
     vec3 m_world_eyedir;
     vec3 m_world_normal;
-    float m_gloss;
     float m_perceptual_roughness;
 };
 
@@ -389,7 +362,6 @@ SpecularGISurface getSpecularGISurface(ivec2 pixel)
     surface.m_world_eyedir = normalize((u_camera.m_inverse_view_matrix *
         vec4(surface.m_view_eyedir, 0.0)).xyz);
     surface.m_world_normal = DecodeNormal(normal_data.xy);
-    surface.m_gloss = normal_data.z;
     surface.m_perceptual_roughness = 1.0 - normal_data.z;
     return surface;
 }   // getSpecularGISurface
@@ -420,7 +392,7 @@ layout(set = SOLID_REFLECTION_SET,
     writeonly image2D u_ray_length;
 
 // The sums of the rays of each thread of the group
-shared SpecularGISum s_stochastic_sums[64];
+shared SpecularGISum s_specular_gi_sums[64];
 
 // ----------------------------------------------------------------------------
 void main()
@@ -435,9 +407,8 @@ void main()
     const bool valid = index < u_reflection_list.m_count;
     ivec2 texel = ivec2(0);
     SpecularGISurface surface;
-#ifdef SPECULAR_GI_KARIS
-    SpecularGISum sum = SpecularGISum(vec4(0.0), 0.0,
-        0.0, 0.0, vec4(0.0), 0.0);
+#ifdef SPECULAR_GI_SSSR
+    SpecularGISum sum = SpecularGISum(vec4(0.0), 0.0, 0.0, 0.0, vec3(0.0));
 #else
     SpecularGISum sum = SpecularGISum(vec4(0.0), 0.0,
         0.0, 0.0);
@@ -450,8 +421,17 @@ void main()
         surface = getSpecularGISurface(pixel);
         float alpha = getSpecularGIAlpha(
             surface.m_perceptual_roughness);
+        uint max_rays = u_max_rays;
+#ifndef SPECULAR_GI_SSSR
+        if (u_reflection_list.m_frame != 0u)
+            max_rays = min(max_rays, 2u);
+#endif
         uint rays = getSpecularGIRays(
-            surface.m_perceptual_roughness, u_max_rays);
+            surface.m_perceptual_roughness, max_rays);
+#ifndef SPECULAR_GI_SSSR
+        if (alpha >= 1e-4 && max_rays >= 2u)
+            rays = max(rays, 2u);
+#endif
         for (uint i = first_ray; i < rays; i += SPECULAR_GI_THREADS)
         {
             vec3 direction = sampleSpecularGI(
@@ -468,30 +448,50 @@ void main()
                 direction, hdr, hit_distance, moving);
             addSpecularGIRay(sum, hdr, confidence, hit_distance,
                 moving);
+#ifdef SPECULAR_GI_SSSR
+            if (confidence < 1.0)
+                sum.m_sky += (1.0 - confidence) * textureLod(u_skybox, direction, 0.0).rgb;
+#endif
         }
     }
-    s_stochastic_sums[lane] = sum;
-    barrier();
+    if (SPECULAR_GI_THREADS > 1u)
+    {
+        s_specular_gi_sums[lane] = sum;
+        barrier();
+    }
     // The first thread of the texel sums the rays of all of them
     if (valid && first_ray == 0u)
     {
         for (uint i = 1u; i < SPECULAR_GI_THREADS; i++)
         {
-            sum.m_radiance += s_stochastic_sums[lane + i].m_radiance;
-            sum.m_rays += s_stochastic_sums[lane + i].m_rays;
-            sum.m_distance += s_stochastic_sums[lane + i].m_distance;
-            sum.m_moving += s_stochastic_sums[lane + i].m_moving;
-#ifdef SPECULAR_GI_KARIS
-            sum.m_karis += s_stochastic_sums[lane + i].m_karis;
-            sum.m_karis_weight += s_stochastic_sums[lane + i].m_karis_weight;
-#endif
+            sum.m_radiance += s_specular_gi_sums[lane + i].m_radiance;
+            sum.m_rays += s_specular_gi_sums[lane + i].m_rays;
+            sum.m_distance += s_specular_gi_sums[lane + i].m_distance;
+            sum.m_moving += s_specular_gi_sums[lane + i].m_moving;
         }
-        imageStore(u_trace, texel, getSpecularGIOutput(sum,
-            surface.m_gloss));
+        vec4 result = getSpecularGIOutput(sum);
+        float ray_length = getSpecularGIRayLength(sum);
+#ifdef SPECULAR_GI_SSSR
+        if (sum.m_rays > 0.0)
+        {
+            float misses = sum.m_rays - sum.m_radiance.a;
+            if (misses > 0.0)
+            {
+                vec3 direction = reflect(-surface.m_world_eyedir, surface.m_world_normal);
+                result.rgb += (misses / sum.m_rays) * resolveSpecularGISky(sum.m_sky / misses,
+                    surface.m_world_position, surface.m_world_normal, direction);
+            }
+            result.a = 1.0;
+        }
+#else
+        if (!u_surfel_gi)
+            result *= smoothstep(SOLID_REFLECTION_MIN_GLOSS,
+                SOLID_REFLECTION_MIN_GLOSS + 0.1, 1.0 - surface.m_perceptual_roughness);
+#endif
+        imageStore(u_trace, texel, result);
         if (u_reflection_list.m_frame != 0u)
         {
-            imageStore(u_ray_length, texel,
-                vec4(getSpecularGIRayLength(sum)));
+            imageStore(u_ray_length, texel, vec4(ray_length));
         }
     }
 }   // main

@@ -9,6 +9,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 2) uniform sampler2D u_normal;
 layout(set = 0, binding = 3) uniform sampler2D u_depth;
 
+layout(set = 0, binding = 10) uniform sampler2D u_color;
+
 layout(push_constant) uniform PushConstants
 {
     // x0, y0, x1, y1 (exclusive) in pixels
@@ -31,6 +33,25 @@ void main()
     const ivec2 texel = pc.m_rect.xy / 2 + ivec2(gl_GlobalInvocationID.xy);
     const bool glossy = isSpecularGITexel(texel, pc.m_rect,
         u_normal, u_depth);
+    if (u_reflection_list.m_write_surface != 0u)
+    {
+        // Save sky and matte geometry as well. Rays from glossy receivers
+        // can land on any pixel, including a one-pixel emissive detail.
+        ivec2 size = textureSize(u_depth, 0);
+        for (int i = 0; i < 4; ++i)
+        {
+            ivec2 p = 2 * texel + ivec2(i & 1, i >> 1);
+            if (any(lessThan(p, pc.m_rect.xy)) ||
+                any(greaterThanEqual(p, pc.m_rect.zw)))
+                continue;
+            float depth = texelFetch(u_depth, p, 0).x;
+            // Stored in encoded sqrt(emissive) form; compared directly against
+            // u_color.a in specular_gi_ssr.comp.
+            float emission = texelFetch(u_color, p, 0).a;
+            uint index = u_reflection_list.m_write_surface + uint(p.y * size.x + p.x);
+            u_reflection_list.m_texels[index] = packHalf2x16(vec2(depth, emission));
+        }
+    }
     uint slot = 0u;
     if (glossy)
         slot = atomicAdd(s_count, 1u);

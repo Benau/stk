@@ -21,11 +21,11 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define SOLID_REFLECTION_SET 5
 #define SPECULAR_GI_SURFACE
 #define SPECULAR_GI_TRACE
-// Its hits are hdr, a hit on a small bright source would be a firefly
-#define SPECULAR_GI_KARIS
 
 layout(set = 2, binding = 1) uniform sampler2D u_normal;
 layout(set = 2, binding = 2) uniform sampler2D u_depth;
+layout(set = 2, binding = 3) uniform sampler2D u_ssao_texture;
+layout(set = 2, binding = 5) uniform sampler2D u_surfel_gi_texture;
 layout(set = 3, binding = 0) uniform samplerCube u_diffuse;
 layout(set = 3, binding = 1) uniform samplerCube u_specular;
 // Only to share pbr_light.glsl, the shadow of a hit is a ray
@@ -46,12 +46,15 @@ layout(set = SOLID_REFLECTION_SET, binding = 0, rgba16f) uniform writeonly
 #include "utils/pbr_light.glsl"
 #include "utils/rt_utils.glsl"
 #include "utils/rt_scene.glsl"
+#define SURFEL_GI_FORWARD
+#include "utils/surfel_gi_volume.glsl"
 
 // The rays of the roughest surface (see getSpecularGIRays), one per
 // thread of the texel
-const uint u_max_rays = 8u;
+const uint u_max_rays = 4u;
 
 #include "utils/rt_reflection.glsl"
+#include "utils/surfel_gi_specular.glsl"
 #include "utils/specular_gi.glsl"
 
 // ----------------------------------------------------------------------------
