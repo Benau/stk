@@ -15,6 +15,10 @@ layout(location = 0) out vec4 o_color;
 #include "utils/handle_pbr.glsl"
 #include "../utils/encode_normal.frag"
 layout(location = 1) out vec4 o_normal;
+// The normal of the vertices of the triangle, for the surfel GI (see
+// surfel_gi_apply.glsl): the shading normal above is not smooth at the
+// tangent space of a normal map
+layout(location = 2) out vec4 o_vertex_normal;
 #endif
 
 void main()
@@ -42,6 +46,8 @@ void main()
         o_color = vec4(diffuse_color, sqrt(pbr.z));
         o_normal.xy = EncodeNormal(normal);
         o_normal.zw = pbr.xy;
+        o_vertex_normal.xy = EncodeNormal(normalize(f_normal.xyz));
+        o_vertex_normal.zw = vec2(0.0);
     }
     else
     {

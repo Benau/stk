@@ -6,6 +6,7 @@ layout(location = 8) in vec4 f_world_position;
 
 layout(location = 0) out vec4 o_color;
 layout(location = 1) out vec4 o_normal;
+layout(location = 2) out vec4 o_vertex_normal;
 
 #include "utils/sample_mesh_texture.glsl"
 #include "utils/handle_pbr.glsl"
@@ -61,6 +62,8 @@ void main()
         o_color = vec4(splatted.xyz, 0.0);
         o_normal.xy = EncodeNormal(normal);
         o_normal.zw = vec2(0.0);
+        o_vertex_normal.xy = EncodeNormal(normalize(f_normal.xyz));
+        o_vertex_normal.zw = vec2(0.0);
     }
     else
     {

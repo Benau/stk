@@ -57,6 +57,15 @@ GEVulkanDeferredFBO::GEVulkanDeferredFBO(GEVulkanDriver* vk,
         albedo_format, attachment_usage, VK_IMAGE_ASPECT_COLOR_BIT);
     m_attachments[GVDFT_NORMAL] = new GEVulkanAttachmentTexture(vk, size,
         VK_FORMAT_B8G8R8A8_UNORM, attachment_usage, VK_IMAGE_ASPECT_COLOR_BIT);
+    // Only the split deferred rendering has the surfel GI, and without it the
+    // unused attachment would make the g-buffer pass incompatible with the
+    // pipeline of the single pass rendering
+    if (split)
+    {
+        m_attachments[GVDFT_VERTEX_NORMAL] = new GEVulkanAttachmentTexture(vk,
+            size, VK_FORMAT_B8G8R8A8_UNORM, attachment_usage,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+    }
     std::vector<VkFormat> hdr_formats =
     {
         VK_FORMAT_B10G11R11_UFLOAT_PACK32,

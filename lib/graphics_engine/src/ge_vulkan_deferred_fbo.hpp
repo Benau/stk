@@ -16,6 +16,9 @@ enum GEVulkanDeferredFBOType : unsigned
 {
     GVDFT_COLOR = 0,
     GVDFT_NORMAL,
+    // The normal of the vertices of the triangles, for the surfel GI (only
+    // created by the split deferred rendering)
+    GVDFT_VERTEX_NORMAL,
     GVDFT_HDR,
     GVDFT_DISPLACE_MASK,
     GVDFT_DISPLACE_SSR,

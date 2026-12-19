@@ -679,7 +679,8 @@ void GEVulkanDeferredFBOSplit::createRTT()
     m_rtt_render_pass.resize(GVDSP_TONEMAP + 1, VK_NULL_HANDLE);
     m_rtt_frame_buffer.resize(GVDSP_TONEMAP, VK_NULL_HANDLE);
 
-    // GVDSP_GBUFFER: color + normal (mixed with pbr data) + depth
+    // GVDSP_GBUFFER: color + normal (mixed with pbr data) + vertex normal +
+    // depth
     {
         std::vector<VkAttachmentDescription> desc =
         {
@@ -689,18 +690,23 @@ void GEVulkanDeferredFBOSplit::createRTT()
             makeAttachment(normal_format, VK_ATTACHMENT_LOAD_OP_CLEAR,
                 VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+            // Only the surfel GI samples it
+            makeAttachment(normal_format, VK_ATTACHMENT_LOAD_OP_CLEAR,
+                VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
             // Sampled and used as read only depth attachment by lighting
             makeAttachment(depth_format, VK_ATTACHMENT_LOAD_OP_CLEAR,
                 VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
         };
-        std::array<VkAttachmentReference, 2> color_references =
+        std::array<VkAttachmentReference, 3> color_references =
             {{
                 { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
-                { 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }
+                { 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
+                { 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }
             }};
         VkAttachmentReference depth_reference =
-            { 2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+            { 3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
         VkSubpassDescription subpass = {};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         subpass.colorAttachmentCount = color_references.size();
@@ -742,6 +748,7 @@ void GEVulkanDeferredFBOSplit::createRTT()
             {
                 (VkImageView)m_attachments[GVDFT_COLOR]->getTextureHandler(),
                 (VkImageView)m_attachments[GVDFT_NORMAL]->getTextureHandler(),
+                (VkImageView)m_attachments[GVDFT_VERTEX_NORMAL]->getTextureHandler(),
                 (VkImageView)m_depth_texture->getTextureHandler()
             }, getSize(), "GVDSP_GBUFFER");
     }
@@ -915,8 +922,8 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
 
     // 1. g-buffer
     {
-        std::array<VkClearValue, 3> clears = {};
-        clears[2].depthStencil = {0.0f, 0};
+        std::array<VkClearValue, 4> clears = {};
+        clears[3].depthStencil = {0.0f, 0};
         beginPass(cmd, GVDSP_GBUFFER, GVDSP_GBUFFER, clears.size(),
             clears.data());
         for (auto& q : p)
