@@ -2553,7 +2553,7 @@ scene::ISceneNode *IrrDriver::addLight(const core::vector3df &pos,
         if (m_video_driver->getDriverType() == EDT_VULKAN && sun_)
         {
             light = m_scene_manager->addLightSceneNode(parent, pos,
-                video::SColorf(r * M_PI_2, g * M_PI_2, b * M_PI_2, 0.2f), 0.26f * M_PI / 180.0f);
+                video::SColorf(r * M_PI_2, g * M_PI_2, b * M_PI_2, 0.2f), GE::SUN_ANGULAR_DIAMETER);
             light->setRotation(-pos);
             light->setLightType(video::ELT_DIRECTIONAL);
         }

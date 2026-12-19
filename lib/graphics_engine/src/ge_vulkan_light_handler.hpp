@@ -88,6 +88,15 @@ public:
     // 0 if there is no fog, which is also when there is no light scattering
     float getFogDensity() const;
     // ------------------------------------------------------------------------
+    // Effective volumetric extinction (density * (scattering + absorption))
+    float getFogExtinction() const;
+    // ------------------------------------------------------------------------
+    // Conservative thresholds to auto-close volumetric fog, point/spot light
+    // scattering, and sunlight scattering when fog & scattering are too weak
+    bool hasVolumetricFog() const;
+    bool hasVolumetricPointLight() const;
+    bool hasVolumetricSunLight() const;
+    // ------------------------------------------------------------------------
     unsigned getFullscreenLightCount() const
                                            { return m_fullscreen_light_count; }
     // ------------------------------------------------------------------------

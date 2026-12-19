@@ -33,6 +33,8 @@ struct GELight
     irr::core::vector2df m_direction;
     irr::f32             m_scale;
     irr::f32             m_offset;
+    // x: GI influence weight in [0, 1] (attenuated for high-speed moving/rotating lights)
+    irr::f32             m_gi_params[4];
     irr::core::matrix4   m_shadow_projection_view_matrix[OMNI_FACES_PER_LIGHT];
 };
 
@@ -43,24 +45,30 @@ struct GEGlobalLightBuffer
     irr::core::matrix4   m_shadow_projection_view_matrix[GVSCC_COUNT];
     irr::core::matrix4   m_shadow_view_matrix;
     irr::core::vector3df m_ambient_color;
-    irr::f32             m_sun_scatter;
+    irr::f32             m_fog_asymmetry;
     irr::core::vector3df m_sun_color;
     irr::f32             m_sun_angle_tan_half;
     irr::core::vector3df m_sun_direction;
-    // Density of the exponential fog of solid materials and light scattering
-    // (1 / (40 * (start + 0.001)), same as the OpenGL renderer), 0 = no fog
-    irr::f32             m_fog_density;
-    // rgb: raw color of the fog (not converted to linear, same as OpenGL),
-    // a: maximum amount of fog of transparent materials
-    irr::video::SColorf  m_fog_color;
+    irr::f32             m_fog_inv_range;
+    irr::core::vector3df m_fog_albedo;
+    irr::f32             m_fog_coverage;
     irr::core::vector3df m_skytop_color;
     irr::u32             m_light_count;
-    // Start and end of the linear fog of transparent materials
+    irr::core::vector3df m_fog_emission;
     irr::f32             m_fog_start;
-    irr::f32             m_fog_end;
-    irr::f32             m_padding[2];
+    // Bevy VolumetricFog controls: (ambient_intensity, jitter, step_count, core_radius_sq)
+    irr::f32             m_fog_ambient_intensity;
+    irr::f32             m_fog_jitter;
+    irr::f32             m_fog_step_count;
+    irr::f32             m_fog_core_radius_sq;
+    irr::core::vector3df m_sun_disk_position;
+    irr::f32             m_fog_scatter_ratio;
+    irr::core::vector3df m_sun_disk_radiance;
+    irr::f32             m_sun_disk_chord;
     //std::array<GELight, MAX_RENDERING_LIGHT> m_rendering_lights;
 };
+static_assert(sizeof(GEGlobalLightBuffer) % 16 == 0,
+    "GEGlobalLightBuffer must be 16-byte aligned for std140");
 
 // ----------------------------------------------------------------------------
 // Time to fade a light in or out, same rate as the OpenGL renderer fade-in
@@ -97,11 +105,19 @@ struct GELightState
     bool     m_no_fade;
     unsigned m_frame;
     float    m_last_seen;
+    irr::core::vector3df m_prev_position;
+    irr::core::vector3df m_prev_direction;
+    bool     m_has_prev_pose;
+    float    m_gi_weight;
     // ------------------------------------------------------------------------
     GELightState()
         : m_weight(0.0f), m_selected(true), m_shadow(false), m_no_fade(false),
           m_frame(0),
-          m_last_seen(0.0f)
+          m_last_seen(0.0f),
+          m_prev_position(0.0f),
+          m_prev_direction(0.0f, 0.0f, 1.0f),
+          m_has_prev_pose(false),
+          m_gi_weight(1.0f)
     {
     }   // GELightState
 };
@@ -274,6 +290,20 @@ GEVulkanLightHandler::~GEVulkanLightHandler()
 }   // ~GEVulkanLightHandler
 
 // ----------------------------------------------------------------------------
+static float particleAlbedo(float reflectance)
+{
+    const float sum = 1.0f + reflectance;
+    return 4.0f * reflectance / (sum * sum);
+}
+
+static float fogPeakPhase(float asymmetry)
+{
+    const float abs_g = fabsf(asymmetry);
+    const float width = 1.0f - abs_g;
+    const float inv_four_pi = 0.07957747155f;
+    return inv_four_pi * (1.0f + abs_g) / (width * width);
+}
+
 void GEVulkanLightHandler::prepare()
 {
     m_buffer.resize(getMaxSize());
@@ -288,13 +318,20 @@ void GEVulkanLightHandler::prepare()
     buffer->m_ambient_color.X = c.r * c.a;
     buffer->m_ambient_color.Y = c.g * c.a;
     buffer->m_ambient_color.Z = c.b * c.a;
-    buffer->m_sun_scatter = 0.2f;
     buffer->m_sun_color = core::vector3df(0.75f, 0.75f, 0.75f);
-    buffer->m_sun_angle_tan_half = 0.0022f;
+    buffer->m_sun_angle_tan_half = tanf(0.5f * SUN_ANGULAR_DIAMETER);
     buffer->m_sun_direction = core::vector3df(0.15f, 0.2f, 1.0f).normalize();
     buffer->m_skytop_color.X = 0.325f;
     buffer->m_skytop_color.Y = 0.35f;
     buffer->m_skytop_color.Z = 0.375f;
+
+    const GEVolumetricFogConfig& vf = getGEConfig()->m_volumetric_fog;
+    buffer->m_fog_emission = core::vector3df(std::max(vf.m_emission.X, 0.0f),
+        std::max(vf.m_emission.Y, 0.0f), std::max(vf.m_emission.Z, 0.0f));
+    buffer->m_fog_ambient_intensity = std::max(vf.m_ambient_intensity, 0.0f);
+    buffer->m_fog_jitter = core::clamp(vf.m_jitter, 0.0f, 1.0f);
+    buffer->m_fog_step_count = float(std::max(vf.m_step_count, 1u));
+    buffer->m_fog_core_radius_sq = std::max(vf.m_core_radius_sq, 1e-4f);
 
     // The fog can change every frame (animated by scripts), the buffer is
     // generated every frame from the driver so it's always up to date. Same
@@ -307,21 +344,79 @@ void GEVulkanLightHandler::prepare()
         bool pixel_fog, range_fog;
         m_vk->getFog(fog_color, fog_type, start, end, max_fog, pixel_fog,
             range_fog);
-        buffer->m_fog_density = 1.0f / (40.0f * (start + 0.001f));
-        buffer->m_fog_color.r = fog_color.getRed() / 255.0f;
-        buffer->m_fog_color.g = fog_color.getGreen() / 255.0f;
-        buffer->m_fog_color.b = fog_color.getBlue() / 255.0f;
-        buffer->m_fog_color.a = max_fog;
-        buffer->m_fog_start = start;
-        buffer->m_fog_end = end;
+        const video::SColorf reflectance(fog_color);
+        buffer->m_fog_albedo = core::vector3df(particleAlbedo(reflectance.r),
+            particleAlbedo(reflectance.g), particleAlbedo(reflectance.b));
+        const float fog_max = core::clamp(max_fog, 0.0f, 1.0f);
+        buffer->m_fog_start = std::max(start, 0.0f);
+        if (fog_max > 0.0f && end > buffer->m_fog_start)
+        {
+            const float nmax = std::tanh(fog_max);
+            const float transmission = 1.0f - nmax;
+            buffer->m_fog_coverage = nmax;
+            buffer->m_fog_scatter_ratio = nmax / transmission;
+            buffer->m_fog_asymmetry = std::min(transmission, 0.99f);
+            buffer->m_fog_inv_range = 1.0f / std::max(end - buffer->m_fog_start, 1e-3f);
+        }
     }
 }   // prepare
 
 // ----------------------------------------------------------------------------
 float GEVulkanLightHandler::getFogDensity() const
 {
-    return getGlobalLightPtr()->m_fog_density;
+    return getGlobalLightPtr()->m_fog_inv_range;
 }   // getFogDensity
+
+// ----------------------------------------------------------------------------
+float GEVulkanLightHandler::getFogExtinction() const
+{
+    const GEGlobalLightBuffer* buffer = getGlobalLightPtr();
+    return -std::log1p(-buffer->m_fog_coverage) * buffer->m_fog_inv_range;
+}   // getFogExtinction
+
+// ----------------------------------------------------------------------------
+bool GEVulkanLightHandler::hasVolumetricFog() const
+{
+    return getFogExtinction() > 0.0f;
+}   // hasVolumetricFog
+
+// ----------------------------------------------------------------------------
+bool GEVulkanLightHandler::hasVolumetricSunLight() const
+{
+    const GEGlobalLightBuffer* b = getGlobalLightPtr();
+    if (!hasVolumetricFog())
+        return false;
+    const auto sun = b->m_sun_color * b->m_fog_albedo;
+    const float peak_radiance = b->m_fog_scatter_ratio * fogPeakPhase(b->m_fog_asymmetry) *
+        std::max({ sun.X, sun.Y, sun.Z });
+    const float threshold = std::max(getGEConfig()->m_volumetric_fog.m_min_visibility_threshold, 0.0f);
+    return peak_radiance >= threshold;
+}   // hasVolumetricSunLight
+
+// ----------------------------------------------------------------------------
+bool GEVulkanLightHandler::hasVolumetricPointLight() const
+{
+    const GEGlobalLightBuffer* b = getGlobalLightPtr();
+    const unsigned count = b->m_light_count;
+    if (count == 0 || !hasVolumetricFog())
+        return false;
+    const GELight* lights = getRenderingLightsPtr();
+    float max_color = 0.0f;
+    for (unsigned i = 0; i < count; i++)
+    {
+        const auto color = lights[i].m_color * b->m_fog_albedo;
+        max_color += std::max({ color.X, color.Y, color.Z });
+    }
+    if (max_color <= 0.0f)
+        return false;
+    // Conservative analytical upper bound of equiangular integral through bulb core: pi / sqrt(core_radius_sq)
+    const float peak_phase = fogPeakPhase(b->m_fog_asymmetry);
+    const float core_integral = 3.14159265f / sqrtf(std::max(b->m_fog_core_radius_sq, 1e-4f));
+    const float peak_radiance = b->m_fog_scatter_ratio * (1.5f * b->m_fog_inv_range) *
+        peak_phase * core_integral * max_color;
+    const float threshold = std::max(getGEConfig()->m_volumetric_fog.m_min_visibility_threshold, 0.0f);
+    return peak_radiance >= threshold;
+}   // hasVolumetricPointLight
 
 // ----------------------------------------------------------------------------
 // Light order is the shadow slot order (a light has a point shadow if its
@@ -433,6 +528,14 @@ void GEVulkanLightHandler::generate(const irr::core::vector3df& cam_pos,
         buffer->m_skytop_color.Y = c.g;
         buffer->m_skytop_color.Z = c.b;
     }
+    if (m_vk->isGodRaysEnabled())
+    {
+        const float sin_radius = sinf(0.5f * SUN_ANGULAR_DIAMETER);
+        const float projected_angle = core::PI * sin_radius * sin_radius;
+        buffer->m_sun_disk_position = m_vk->getGodRaysPosition();
+        buffer->m_sun_disk_chord = 2.0f * sinf(0.25f * SUN_ANGULAR_DIAMETER);
+        buffer->m_sun_disk_radiance = buffer->m_sun_color * m_vk->getGodRaysColor() / projected_angle;
+    }
     selectLights(cam_pos);
     if (m_lights->m_data.empty())
         return;
@@ -521,7 +624,6 @@ void GEVulkanLightHandler::addLightNode(irr::scene::ILightSceneNode* node)
         buffer->m_sun_color.X = l.DiffuseColor.r;
         buffer->m_sun_color.Y = l.DiffuseColor.g;
         buffer->m_sun_color.Z = l.DiffuseColor.b;
-        buffer->m_sun_scatter = l.DiffuseColor.a;
         core::vector3df dir = l.Direction;
         buffer->m_sun_direction = -dir.normalize();
         buffer->m_sun_angle_tan_half = tanf(l.Radius * 0.5f);
@@ -548,6 +650,35 @@ void GEVulkanLightHandler::addLightNode(irr::scene::ILightSceneNode* node)
         e.m_light = gl;
         e.m_state = m_lights->getState(node->getUniqueNodeID(),
             node->isNoFadeInOutActive());
+        // Attenuate indirect GI contribution of fast-moving or rapidly rotating
+        // lights (e.g. kart headlights, projectiles) so they do not leave bright
+        // smears on static surfels, while keeping direct lighting untouched.
+        GELightState* st = e.m_state;
+        const irr::core::vector3df dir = l.Type == irr::video::ELT_SPOT ?
+            l.Direction : irr::core::vector3df(0.0f, 0.0f, 1.0f);
+        if (st->m_has_prev_pose && !m_lights->m_snap && m_lights->m_dt > 1e-4f)
+        {
+            const float linear_speed = (l.Position - st->m_prev_position).getLength() / m_lights->m_dt;
+            float angular_speed = 0.0f;
+            if (l.Type == irr::video::ELT_SPOT)
+            {
+                const float d = std::max(-1.0f, std::min(1.0f, dir.dotProduct(st->m_prev_direction)));
+                angular_speed = acosf(d) / m_lights->m_dt;
+            }
+            const float rate = hypotf(linear_speed / 3.0f, angular_speed / 1.0f);
+            const float target_gi = 1.0f / (1.0f + rate * rate);
+            const float alpha = target_gi < st->m_gi_weight ?
+                std::min(1.0f, m_lights->m_dt * 12.0f) : std::min(1.0f, m_lights->m_dt * 4.0f);
+            st->m_gi_weight += (target_gi - st->m_gi_weight) * alpha;
+        }
+        else if (m_lights->m_snap)
+        {
+            st->m_gi_weight = 1.0f;
+        }
+        st->m_prev_position = l.Position;
+        st->m_prev_direction = dir;
+        st->m_has_prev_pose = true;
+        e.m_light.m_gi_params[0] = st->m_gi_weight;
         m_lights->m_data.push_back(e);
     }
 }   // addLightNode
