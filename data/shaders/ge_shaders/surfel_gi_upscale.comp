@@ -1,0 +1,443 @@
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#ifdef SUBGROUP_BALLOT
+#extension GL_KHR_shader_subgroup_ballot : require
+#endif
+
+#define SURFEL_SET 2
+#include "utils/surfel_gi_apply.glsl"
+layout(set = SURFEL_SET, binding = 13, rg32ui) uniform readonly uimage2D u_representatives;
+layout(set = SURFEL_SET, binding = 14, rgba16f) uniform writeonly image2D u_full;
+
+const int FILTER_RADIUS = 6;
+const int TILE_PITCH = 2 * FILTER_RADIUS + 5;
+shared vec4 tile_surface[TILE_PITCH * TILE_PITCH];
+shared vec2 tile_slope[TILE_PITCH * TILE_PITCH];
+shared vec4 tile_light[TILE_PITCH * TILE_PITCH];
+shared float tile_coverage[TILE_PITCH * TILE_PITCH];
+// One filtered estimate for each representative needed by bilinear reconstruction.
+const int FILTERED_PITCH = 5;
+shared vec4 tile_filtered[FILTERED_PITCH * FILTERED_PITCH];
+shared uint probe_count;
+shared uint probe_pixels[256];
+shared vec4 probe_light[64];
+
+vec4 loadRepresentative(ivec2 texel, out float coverage)
+{
+    uvec2 value = imageLoad(u_representatives, texel).xy;
+    vec2 weights = unpackHalf2x16(value.y);
+    coverage = weights.y;
+    float alpha = surfel_gi_pixel_stride > 2 ? weights.x : coverage;
+    return vec4(unpackSurfelGIRGB(value.x) * alpha, alpha);
+}
+
+void finishLighting(SurfelPixel surface, inout vec4 gi)
+{
+    if (gi.a < 1.0)
+    {
+        vec3 world = surface.m_position;
+        vec3 normal = surface.m_shading_normal;
+#ifdef SUBGROUP_BALLOT
+        float radius = max(SURFEL_CELL_SIZE, 2.0 * getSurfelRadius(surface.m_camera_distance));
+        vec3 offset = world - subgroupBroadcastFirst(world);
+        vec3 first_normal = subgroupBroadcastFirst(normal);
+        bool compatible = dot(first_normal, normal) >= 0.995 && dot(offset, offset) < 0.04 * radius * radius &&
+            max(abs(dot(offset, normal)), abs(dot(offset, first_normal))) < 0.006 * radius;
+        vec4 probe = vec4(0.0);
+        if (subgroupElect() || !compatible)
+        {
+            float sky_visibility;
+            probe = lookupVolume(world, normal, true, normal, sky_visibility, true);
+            if (probe.a < 0.95)
+                probe = lookupVolume(world, normal, true);
+        }
+        vec4 first_probe = subgroupBroadcastFirst(probe);
+        if (compatible)
+            probe = first_probe;
+        float fill = (1.0 - gi.a) * probe.a;
+        gi = vec4((gi.rgb * gi.a + probe.rgb * fill) / max(gi.a + fill, 1e-6), gi.a + fill);
+#else
+        gi = fillSurfelGI(gi, world, normal);
+#endif
+    }
+}
+
+vec2 planeDepthSlope(vec3 normal, vec3 view, vec4 horizontal, vec4 vertical, vec4 depth_axis, float depth)
+{
+    vec3 view_normal = mat3(u_camera.m_view_matrix) * normal;
+    vec4 plane = vec4(view_normal, -dot(view_normal, view));
+    float denominator = dot(plane, depth_axis);
+    if (abs(denominator) < 1e-6)
+        return vec2(0.0);
+    vec2 slope = -float(surfel_gi_pixel_stride) * vec2(dot(plane, horizontal), dot(plane, vertical)) / denominator;
+    return clamp(slope, vec2(-0.5 * depth), vec2(0.5 * depth));
+}
+
+void loadTile(ivec2 first, int resolve_step)
+{
+    ivec2 gather_size = (pc.m_rect.zw - pc.m_rect.xy + surfel_gi_pixel_stride - 1) / surfel_gi_pixel_stride;
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 last = (ivec2(gl_WorkGroupID.xy + 1u) * 8 * resolve_step - 1) / surfel_gi_pixel_stride + FILTER_RADIUS + 1;
+    for (int index = lane; index < TILE_PITCH * TILE_PITCH; index += 64)
+    {
+        ivec2 tap = first + ivec2(index % TILE_PITCH, index / TILE_PITCH);
+        if (any(greaterThan(tap, last)))
+            continue;
+        vec4 surface = vec4(0.0);
+        vec4 light = vec4(0.0);
+        float coverage = 0.0;
+        if (all(greaterThanEqual(tap, ivec2(0))) && all(lessThan(tap, gather_size)))
+        {
+            ivec2 source = pc.m_rect.xy + surfel_gi_pixel_stride * tap;
+            surface.w = texelFetch(u_depth, source, 0).x;
+            if (surface.w > 0.0)
+            {
+                surface.xyz = DecodeNormal(texelFetch(u_vertex_normal, source, 0).xy);
+                light = loadRepresentative(tap, coverage);
+                vec2 scale = 2.0 / u_camera.m_viewport.zw;
+                mat4 projection = u_camera.m_inverse_projection_matrix;
+                vec4 view = projection * vec4((vec2(source) + 0.5 - u_camera.m_viewport.xy) * scale - 1.0,
+                    surface.w, 1.0);
+                tile_slope[index] = planeDepthSlope(surface.xyz, view.xyz / view.w,
+                    projection[0] * scale.x, projection[1] * scale.y, projection[2], surface.w);
+            }
+        }
+        tile_surface[index] = surface;
+        if (surface.w == 0.0)
+            tile_slope[index] = vec2(0.0);
+        tile_light[index] = light;
+        tile_coverage[index] = coverage;
+    }
+    barrier();
+}
+
+// A representative's alpha includes probe fill at large strides. Use only
+// the premultiplied surfel contribution when extending coverage along a plane.
+vec4 surfelLight(int index)
+{
+    vec4 light = tile_light[index];
+    return light.a > tile_coverage[index] ? vec4(0.0) : light;
+}
+
+// On a smooth surface, the slope between two points is approximately the
+// mean of their endpoint tangents. Weight covered taps by this depth error,
+// normal agreement and distance from the receiver.
+void filterRepresentatives(ivec2 first, int resolve_step)
+{
+    ivec2 first_center = first + FILTER_RADIUS;
+    ivec2 last_center = (ivec2(gl_WorkGroupID.xy + 1u) * 8 * resolve_step - 1) /
+        surfel_gi_pixel_stride + 1;
+    ivec2 size = last_center - first_center + 1;
+    int lane = int(gl_LocalInvocationIndex);
+    if (lane < size.x * size.y)
+    {
+        ivec2 local = ivec2(lane % size.x, lane / size.x) + FILTER_RADIUS;
+        int center = local.y * TILE_PITCH + local.x;
+        vec4 surface = tile_surface[center];
+        vec4 result = vec4(0.0);
+        if (surface.w > 0.0)
+        {
+            vec2 slope = tile_slope[center];
+            float gradient = max(abs(slope.x), abs(slope.y)) / surface.w;
+            // Sample adjacent rows where the surface is foreshortened or
+            // coverage is sparse. The wider filter smooths well-covered walls.
+            bool dense = tile_coverage[center] < 0.999 || gradient > 0.025;
+            int radius = dense ? 5 : FILTER_RADIUS;
+            int step_size = dense ? 1 : 2;
+            vec3 sum = vec3(0.0);
+            float mass = 0.0;
+            for (int y = -radius; y <= radius; y += step_size)
+            {
+                for (int x = -radius; x <= radius; x += step_size)
+                {
+                    int tap_index = center + y * TILE_PITCH + x;
+                    vec4 light = surfelLight(tap_index);
+                    if (light.a <= 0.0)
+                        continue;
+                    vec4 tap = tile_surface[tap_index];
+                    vec2 offset = vec2(x, y);
+                    float alignment = dot(surface.xyz, tap.xyz);
+                    vec2 tap_slope = tile_slope[tap_index];
+                    float predicted = surface.w + dot(0.5 * (slope + tap_slope), offset);
+                    float error = abs(tap.w - predicted) / surface.w;
+                    float w;
+                    if (dense)
+                    {
+                        w = smoothstep(0.97, 0.995, alignment) / (3.0 + dot(offset, offset));
+                        // At grazing angles a quantized normal can shift one
+                        // tangent. Test both endpoints as well as their mean.
+                        float difference = tap.w - surface.w;
+                        float residual = min(abs(difference - dot(slope, offset)),
+                                             abs(difference - dot(tap_slope, offset)));
+                        float tolerance = 0.003 + min(gradient * 0.15, 0.035);
+                        w *= 1.0 - smoothstep(0.35 * tolerance, tolerance, min(error, residual / surface.w));
+                    }
+                    else
+                    {
+                        w = smoothstep(0.86, 0.985, alignment) * (1.0 - smoothstep(0.001, 0.003, error));
+                        w *= max(1.0 - dot(offset, offset) / float((FILTER_RADIUS + 1) * (FILTER_RADIUS + 1)), 0.0);
+                    }
+                    sum += w * light.rgb;
+                    mass += w * light.a;
+                }
+            }
+            if (mass >= (dense ? 0.015 : 3.0))
+                result = vec4(sum / mass, 1.0);
+        }
+        ivec2 output_texel = local - FILTER_RADIUS;
+        tile_filtered[output_texel.y * FILTERED_PITCH + output_texel.x] = result;
+    }
+    barrier();
+}
+
+bool resolveLighting(ivec2 pixel, float center_depth, vec2 depth_slope, vec3 normal, ivec2 first,
+                     out vec4 gi, out bool skip_gather)
+{
+    skip_gather = false;
+    ivec2 local = pixel - pc.m_rect.xy;
+    ivec2 base = local / surfel_gi_pixel_stride;
+    ivec2 center = base - first;
+    int center_index = center.y * TILE_PITCH + center.x;
+    // Interpolate the filtered irradiance of neighboring representatives
+    // without shifting a lighting gradient. The geometry and coverage tests
+    // below keep the filter on a continuous surface.
+    vec2 phase = vec2(local - surfel_gi_pixel_stride * base) / float(surfel_gi_pixel_stride);
+    float gradient = max(abs(depth_slope.x), abs(depth_slope.y)) / center_depth;
+    float tolerance = 0.002 + min(0.1 * gradient, 0.035);
+    vec4 wide = vec4(0.0);
+    for (int i = 0; i < 4; ++i)
+    {
+        ivec2 offset = ivec2(i & 1, i >> 1);
+        int index = center_index + offset.x + offset.y * TILE_PITCH;
+        vec4 tap = tile_surface[index];
+        vec2 tap_slope = tile_slope[index];
+        float expected = center_depth + dot(vec2(offset) - phase, 0.5 * (depth_slope + tap_slope));
+        if (dot(normal, tap.xyz) >= 0.93 && abs(tap.w - expected) <= tolerance * center_depth)
+        {
+            vec2 axis = mix(1.0 - phase, phase, vec2(offset));
+            ivec2 filtered_texel = center + offset - FILTER_RADIUS;
+            wide += tile_filtered[filtered_texel.y * FILTERED_PITCH + filtered_texel.x] * (axis.x * axis.y);
+        }
+    }
+    if (wide.a >= 0.25)
+    {
+        gi = vec4(wide.rgb / wide.a, 1.0);
+        return true;
+    }
+    vec2 third = vec2(1.0 / 3.0);
+    vec2 weights[4] = vec2[4]((1.0 - phase) * third, third, third, phase * third);
+    vec3 filtered = vec3(0.0);
+    float support = 0.0;
+    for (int y = 0; y < 4; ++y)
+    {
+        for (int x = 0; x < 4; ++x)
+        {
+            ivec2 offset = ivec2(x - 1, y - 1);
+            int index = center_index + offset.x + offset.y * TILE_PITCH;
+            vec4 tap = tile_surface[index];
+            vec4 light = surfelLight(index);
+            if (light.a <= 0.0 || dot(normal, tap.xyz) < 0.985)
+                continue;
+            vec2 delta = vec2(offset) - phase;
+            vec2 tap_slope = tile_slope[index];
+            float difference = tap.w - center_depth;
+            float error = min(abs(difference - dot(delta, depth_slope)),
+                              abs(difference - dot(delta, tap_slope)));
+            if (error > tolerance * center_depth)
+                continue;
+            float weight = weights[x].x * weights[y].y;
+            filtered += light.rgb * weight;
+            support += light.a * weight;
+        }
+    }
+    // Normalize the surviving taps at the edge of the surfel coverage.
+    // Falling through here would interpolate probe light into the same plane.
+    if (support > 0.02)
+    {
+        gi = vec4(filtered / support, 1.0);
+        return true;
+    }
+    if (wide.a > 0.01)
+    {
+        gi = vec4(wide.rgb / wide.a, 1.0);
+        return true;
+    }
+    // The normals along a rounded edge can tilt away from the flat face.
+    // Before using probes, look for covered taps where either tangent
+    // predicts the other endpoint's depth. Limit the depth span at silhouettes.
+    vec4 plane_light = vec4(0.0);
+    for (int y = -3; y <= 3; ++y)
+    {
+        for (int x = -3; x <= 3; ++x)
+        {
+            ivec2 offset = ivec2(x, y);
+            int index = center_index + x + y * TILE_PITCH;
+            vec4 tap = tile_surface[index];
+            vec4 light = surfelLight(index);
+            if (light.a <= 0.0 || dot(normal, tap.xyz) < 0.55)
+                continue;
+            vec2 delta = vec2(offset) - phase;
+            vec2 tap_slope = tile_slope[index];
+            float difference = tap.w - center_depth;
+            float error = min(abs(difference - dot(delta, depth_slope)),
+                              abs(difference - dot(delta, tap_slope)));
+            if (abs(difference) > 0.30 * center_depth || error > 0.005 * center_depth)
+                continue;
+            plane_light += light / (1.0 + dot(delta, delta));
+        }
+    }
+    if (plane_light.a > 0.02)
+    {
+        gi = vec4(plane_light.rgb / plane_light.a, 1.0);
+        return true;
+    }
+    if (all(equal(local, surfel_gi_pixel_stride * base)))
+    {
+        gi = tile_light[center_index];
+        gi.rgb /= max(gi.a, 1e-6);
+        return true;
+    }
+    vec4 sum = vec4(0.0);
+    float weight_sum = 0.0;
+    float max_tile_cov = 0.0;
+    bool has_near_probe_tap = false;
+    for (int tap = 0; tap < 4; ++tap)
+    {
+        ivec2 offset = ivec2(tap & 1, tap >> 1);
+        int index = center_index + offset.x + offset.y * TILE_PITCH;
+        vec4 surface = tile_surface[index];
+        if (surface.w <= 0.0)
+            continue;
+        float cov = tile_coverage[index];
+        max_tile_cov = max(max_tile_cov, cov);
+        if (cov == 0.0 && abs(surface.w - center_depth) <= 0.25 * center_depth)
+            has_near_probe_tap = true;
+        vec2 axis = mix(1.0 - phase, phase, vec2(offset));
+        float expected = center_depth + dot(vec2(offset) - phase, depth_slope);
+        float depth_weight = 1.0 - smoothstep(0.008 * center_depth, 0.025 * center_depth, abs(surface.w - expected));
+        float surface_match = depth_weight * smoothstep(0.86, 0.98, dot(normal, surface.xyz));
+        float weight = axis.x * axis.y * surface_match;
+        sum += tile_light[index] * weight;
+        weight_sum += weight;
+    }
+    if (weight_sum < 0.2)
+    {
+        // When surrounding tile taps belong to a probe-only cluster (e.g. foliage
+        // canopies or grass) with zero surfel coverage, skip the 8-cell hash walk.
+        skip_gather = max_tile_cov == 0.0 && has_near_probe_tap;
+        return false;
+    }
+    gi = vec4(sum.rgb / max(sum.a, 1e-6), sum.a / weight_sum);
+    return true;
+}
+
+void resolveTile(ivec2 first, int resolve_step)
+{
+    ivec2 origin = pc.m_rect.xy + ivec2(gl_GlobalInvocationID.xy) * resolve_step;
+    if (any(greaterThanEqual(origin, pc.m_rect.zw)))
+        return;
+    vec2 ndc_scale = 2.0 / u_camera.m_viewport.zw;
+    vec2 ndc = (vec2(origin) + 0.5 - u_camera.m_viewport.xy) * ndc_scale - 1.0;
+    mat4 projection = u_camera.m_inverse_projection_matrix;
+    vec4 base_view = projection * vec4(ndc, 0.0, 1.0);
+    vec4 horizontal = projection[0] * ndc_scale.x;
+    vec4 vertical = projection[1] * ndc_scale.y;
+    vec4 depths, normal_x, normal_y;
+    bool planar = false;
+    vec2 quad_slope = vec2(0.0);
+    if (resolve_step == 2)
+    {
+        vec2 uv = vec2(origin + 1) / vec2(textureSize(u_depth, 0));
+        depths = textureGather(u_depth, uv).wzxy;
+        if (all(equal(depths, vec4(0.0))) && all(lessThan(origin + 1, pc.m_rect.zw)))
+        {
+            for (int index = 0; index < 4; ++index)
+                imageStore(u_full, origin + ivec2(index & 1, index >> 1), vec4(0.0));
+            return;
+        }
+        normal_x = textureGather(u_vertex_normal, uv, 0).wzxy;
+        normal_y = textureGather(u_vertex_normal, uv, 1).wzxy;
+        planar = depths.x > 0.0 && all(lessThan(origin + 1, pc.m_rect.zw)) &&
+            all(lessThanEqual(abs(depths - depths.x), vec4(0.008 * depths.x))) &&
+            abs(depths.w - depths.y - depths.z + depths.x) <= 0.0005 * depths.x;
+        quad_slope = vec2(depths.y - depths.x, depths.z - depths.x);
+    }
+    else
+    {
+        depths = vec4(texelFetch(u_depth, origin, 0).x);
+        vec2 encoded = texelFetch(u_vertex_normal, origin, 0).xy;
+        normal_x = vec4(encoded.x);
+        normal_y = vec4(encoded.y);
+    }
+    for (int index = 0; index < resolve_step * resolve_step; ++index)
+    {
+        ivec2 pixel = origin + ivec2(index % resolve_step, index / resolve_step);
+        if (any(greaterThanEqual(pixel, pc.m_rect.zw)))
+            continue;
+        vec4 light = vec4(0.0);
+        float depth = depths[index];
+        if (depth > 0.0)
+        {
+            vec3 normal = DecodeNormal(vec2(normal_x[index], normal_y[index]));
+            vec4 projected = base_view + float(index % resolve_step) * horizontal + float(index / resolve_step) * vertical + projection[2] * depth;
+            vec3 view = projected.xyz / projected.w;
+            vec2 slope = planar ? quad_slope * float(surfel_gi_pixel_stride) : planeDepthSlope(normal, view, horizontal, vertical, projection[2], depth);
+            bool skip_gather;
+            bool reconstructed = resolveLighting(pixel, depth, slope, normal, first, light, skip_gather);
+            bool resolved = reconstructed && (surfel_gi_pixel_stride > 2 || light.a >= 1.0);
+            if (!resolved)
+            {
+                bool needs_gather = !reconstructed && !skip_gather;
+                uint entry = atomicAdd(probe_count, 1u);
+                probe_pixels[entry] = (gl_LocalInvocationIndex << 3u) | (uint(index) << 1u) | uint(needs_gather);
+                if (surfel_gi_pixel_stride == 2 && !needs_gather)
+                    probe_light[entry] = reconstructed ? light : vec4(0.0);
+            }
+            else
+            {
+                imageStore(u_full, pixel, light);
+            }
+        }
+        else
+        {
+            imageStore(u_full, pixel, vec4(0.0));
+        }
+    }
+}
+
+void main()
+{
+    if (gl_LocalInvocationIndex == 0u)
+        probe_count = 0u;
+    int step_size = min(2, surfel_gi_pixel_stride / 2);
+    ivec2 tile = ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) * step_size;
+    ivec2 first = tile / surfel_gi_pixel_stride - FILTER_RADIUS;
+    loadTile(first, step_size);
+    filterRepresentatives(first, step_size);
+    resolveTile(first, step_size);
+    barrier();
+    for (uint entry = gl_LocalInvocationIndex; entry < probe_count; entry += 64u)
+    {
+        uint record = probe_pixels[entry];
+        uint lane = record >> 3u;
+        int source = int((record >> 1u) & 3u);
+        bool needs_gather = (record & 1u) != 0u;
+        ivec2 origin = pc.m_rect.xy + tile + ivec2(lane & 7u, lane >> 3u) * step_size;
+        ivec2 pixel = origin + ivec2(source % step_size, source / step_size);
+        SurfelPixel surface;
+        loadSurfelPixel(pixel, surface);
+        vec4 light = vec4(0.0);
+        if (needs_gather)
+        {
+            SurfelGather gathered = gatherSurfels(surface);
+            float inverse_weight = 1.0 / max(gathered.m_weight_sum, 1e-6);
+            light = vec4(gathered.m_irradiance * inverse_weight, min(1.0, 2.0 * gathered.m_weight_sum));
+        }
+        else if (surfel_gi_pixel_stride == 2)
+        {
+            light = probe_light[entry];
+        }
+        finishLighting(surface, light);
+        imageStore(u_full, pixel, light);
+    }
+}
