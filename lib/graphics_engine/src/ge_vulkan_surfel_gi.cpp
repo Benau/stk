@@ -37,6 +37,29 @@ uint32_t screenGroups(int32_t size, uint32_t pixels_per_group)
     return (uint32_t(std::max(size, 0)) + pixels_per_group - 1) / pixels_per_group;
 }
 
+unsigned probeLevels(const GEVulkanCamera& camera)
+{
+    using irr::core::vector3df;
+    using irr::core::aabbox3df;
+    const auto* frustum = camera.getViewFrustum();
+    const vector3df eye = camera.getAbsolutePosition();
+    const float radius = std::sqrt(std::max({eye.getDistanceFromSQ(frustum->getFarLeftDown()),
+        eye.getDistanceFromSQ(frustum->getFarRightDown()), eye.getDistanceFromSQ(frustum->getFarLeftUp()),
+        eye.getDistanceFromSQ(frustum->getFarRightUp())}));
+    const vector3df extent(radius, radius, radius);
+    const aabbox3df sphere(eye - extent, eye + extent);
+    const auto* scene = camera.getSceneBounds();
+    float spacing = 2.0f;
+    for (unsigned levels = 1; ; ++levels, spacing *= 4.0f)
+    {
+        const vector3df cell(std::floor(eye.X / spacing), std::floor(eye.Y / spacing), std::floor(eye.Z / spacing));
+        const vector3df half(7.4f, 3.4f, 7.4f);
+        const aabbox3df interior((cell - half) * spacing, (cell + half) * spacing);
+        if ((scene && scene->isFullInside(interior)) || sphere.isFullInside(interior) || !std::isfinite(radius))
+            return levels;
+    }
+}
+
 }   // anonymous namespace
 
 // ----------------------------------------------------------------------------
@@ -101,7 +124,7 @@ GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
         initializeGeneralImages(&m_representatives, 1);
         createBuffers();
         VkCommandBuffer init = GEVulkanCommandLoader::beginSingleTimeCommands();
-        vkCmdFillBuffer(init, getProbeField(), 0, 80, 0);
+        vkCmdFillBuffer(init, getProbeField(), 0, PROBE_FIELD_HEADER_BYTES, 0);
         vkCmdFillBuffer(init, m_fog_history.m_buffer, 0, FOG_HISTORY_HEADER_BYTES, 0);
         GEVulkanCommandLoader::endSingleTimeCommands(init);
         createDescriptors(depth, normal, vertex_normal);
@@ -187,7 +210,8 @@ void GEVulkanSurfelGI::createBuffers()
         sizeof(uint32_t) * (1 + m_max_surfels),
         sizeof(uint32_t) * (4 + 2 * TRACE_LIST_COUNT +
             TRACE_LIST_COUNT * m_max_surfels),
-        VkDeviceSize(PROBE_FIELD_HEADER_BYTES) + VkDeviceSize(PROBE_LAYER_BYTES) * m_probe_layers,
+        VkDeviceSize(PROBE_FIELD_HEADER_BYTES) + VkDeviceSize(PROBE_LAYER_BYTES) * m_probe_layers +
+            VkDeviceSize(FOG_VOLUME_BYTES) * m_probe_fog_cameras,
         sizeof(uint32_t) * MAX_CAMERAS * (PROBE_BATCH * (PROBE_RAYS * 4 + 2) + PROBE_BANDS * (1 + PROBE_BATCH)),
         sizeof(SurfaceLighting) * m_max_surfels
     }};
@@ -208,17 +232,143 @@ void GEVulkanSurfelGI::createBuffers()
         }
     }
     {
+        // Only allocate the fog history header until a view actually enables
+        // volumetric fog; slice storage grows lazily per active camera.
         VmaAllocationCreateInfo alloc_info = {};
         alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        if (!m_vk->createBuffer(FOG_HISTORY_BYTES,
+        if (!m_vk->createBuffer(FOG_HISTORY_HEADER_BYTES,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             alloc_info, m_fog_history.m_buffer, m_fog_history.m_memory))
         {
             throw std::runtime_error("createBuffer failed for "
                 "GEVulkanSurfelGI fog history");
         }
+        m_fog_history_cameras = 0;
     }
 }   // createBuffers
+
+// ----------------------------------------------------------------------------
+bool GEVulkanSurfelGI::ensureFogHistoryCapacity(unsigned needed_cameras,
+                                                bool& waited)
+{
+    needed_cameras = std::min<unsigned>(needed_cameras, MAX_CAMERAS);
+    if (needed_cameras <= m_fog_history_cameras)
+        return true;
+
+    const VkDeviceSize bytes = VkDeviceSize(FOG_HISTORY_HEADER_BYTES) +
+        VkDeviceSize(needed_cameras) * FOG_HISTORY_CAMERA_BYTES;
+    VmaAllocationCreateInfo alloc_info = {};
+    alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    Buffer fog = {};
+    fog.m_buffer = VK_NULL_HANDLE;
+    fog.m_memory = VK_NULL_HANDLE;
+    if (!m_vk->createBuffer(bytes,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        alloc_info, fog.m_buffer, fog.m_memory))
+        return false;
+    if (!waited)
+    {
+        m_vk->waitIdle();
+        waited = true;
+    }
+    VkCommandBuffer cmd = GEVulkanCommandLoader::beginSingleTimeCommands();
+    vkCmdFillBuffer(cmd, fog.m_buffer, 0, FOG_HISTORY_HEADER_BYTES, 0);
+    VkMemoryBarrier ready = {};
+    ready.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready, 0, nullptr, 0, nullptr);
+    GEVulkanCommandLoader::endSingleTimeCommands(cmd);
+    VkDescriptorBufferInfo info = { fog.m_buffer, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet write = {};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = m_set;
+    write.dstBinding = 3 + BI_COUNT + 2;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.descriptorCount = 1;
+    write.pBufferInfo = &info;
+    vkUpdateDescriptorSets(m_vk->getDevice(), 1, &write, 0, nullptr);
+    std::swap(fog, m_fog_history);
+    vmaDestroyBuffer(m_vk->getVmaAllocator(), fog.m_buffer, fog.m_memory);
+    m_fog_history_cameras = needed_cameras;
+    return true;
+}   // ensureFogHistoryCapacity
+
+void GEVulkanSurfelGI::prepareProbeField(const std::vector<std::pair<GEVulkanDrawCall*, GEVulkanCamera*> >& views)
+{
+    unsigned cameras = 0, levels = 1;
+    bool needs_fog = false;
+    for (const auto& view : views)
+    {
+        Viewport viewport;
+        if (!getViewport(view.first, view.second, &viewport))
+            continue;
+        m_probe_levels[cameras] = probeLevels(*view.second);
+        levels = std::max(levels, m_probe_levels[cameras]);
+        const auto* lights = view.first->getLightHandler();
+        if (lights && lights->hasVolumetricFog())
+            needs_fog = true;
+        if (++cameras == MAX_CAMERAS)
+            break;
+    }
+    if (cameras == 0)
+        return;
+    bool waited = false;
+    if (needs_fog)
+        ensureFogHistoryCapacity(cameras, waited);
+    const VkDeviceSize layer_size = PROBE_LAYER_BYTES;
+    const auto& limits = m_vk->getPhysicalDeviceProperties().limits;
+    const unsigned fog_cameras = needs_fog ?
+        std::max(m_probe_fog_cameras, cameras) : m_probe_fog_cameras;
+    const VkDeviceSize fog_bytes = VkDeviceSize(FOG_VOLUME_BYTES) * fog_cameras;
+    const VkDeviceSize probe_budget = limits.maxStorageBufferRange >
+        PROBE_FIELD_HEADER_BYTES + fog_bytes ?
+        limits.maxStorageBufferRange - PROBE_FIELD_HEADER_BYTES - fog_bytes : 0;
+    const unsigned capacity = std::max(1u, unsigned(probe_budget / layer_size));
+    const unsigned layers = std::max(m_probe_layers, std::min(cameras * levels, capacity));
+    if (layers <= m_probe_layers && fog_cameras <= m_probe_fog_cameras)
+        return;
+    VmaAllocationCreateInfo allocation = {};
+    allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    Buffer field = {};
+    if (!m_vk->createBuffer(VkDeviceSize(PROBE_FIELD_HEADER_BYTES) +
+        layer_size * layers + fog_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, allocation, field.m_buffer, field.m_memory))
+        return;
+    if (!waited)
+        m_vk->waitIdle();
+    VkCommandBuffer cmd = GEVulkanCommandLoader::beginSingleTimeCommands();
+    VkMemoryBarrier readable = {};
+    readable.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    readable.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    readable.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &readable, 0, nullptr, 0, nullptr);
+    VkBufferCopy copy = {0, 0, VkDeviceSize(PROBE_FIELD_HEADER_BYTES) + layer_size * m_probe_layers};
+    vkCmdCopyBuffer(cmd, getProbeField(), field.m_buffer, 1, &copy);
+    vkCmdFillBuffer(cmd, field.m_buffer, copy.size, VK_WHOLE_SIZE, 0);
+    VkMemoryBarrier ready = {};
+    ready.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ready.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready, 0, nullptr, 0, nullptr);
+    GEVulkanCommandLoader::endSingleTimeCommands(cmd);
+    VkDescriptorBufferInfo info = {field.m_buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet write = {};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = m_set;
+    write.dstBinding = 3 + BI_PROBES;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.descriptorCount = 1;
+    write.pBufferInfo = &info;
+    vkUpdateDescriptorSets(m_vk->getDevice(), 1, &write, 0, nullptr);
+    std::swap(field, m_buffers[BI_PROBES]);
+    vmaDestroyBuffer(m_vk->getVmaAllocator(), field.m_buffer, field.m_memory);
+    m_probe_layers = layers;
+    m_probe_fog_cameras = fog_cameras;
+}
 
 // ----------------------------------------------------------------------------
 void GEVulkanSurfelGI::createDescriptors(GEVulkanAttachmentTexture* depth,
@@ -700,10 +850,10 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         vp.m_draw_call->bindDataDescriptorSet(m_vk, cmd,
             VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout, 1);
         const auto* lights = vp.m_draw_call->getLightHandler();
-        const bool has_fog = lights && lights->hasVolumetricFog();
+        const bool has_fog = lights && lights->hasVolumetricFog() &&
+            v < m_fog_history_cameras && v < m_probe_fog_cameras;
         struct FogView
         {
-            float shaft_color[3];
             uint32_t sources, index, has_map, frame, reset;
             float steps;
         } fog_view = {};
@@ -713,19 +863,15 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
             const VkDescriptorSet* view_env = vp.m_draw_call->getEnvDescriptorSet(m_vk);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline_layout,
                 4, 1, view_env, 0, nullptr);
-            const auto& color = m_vk->getGodRaysColor();
-            const bool god_rays = m_vk->isGodRaysEnabled();
             uint32_t sources = 0u;
             if (getGEConfig()->m_light_scatter)
             {
                 if (lights->hasVolumetricPointLight())
                     sources |= 1u;
-                if (lights->hasVolumetricSunLight(god_rays, color))
-                    sources |= god_rays ? (2u | 4u) : 2u;
+                if (lights->hasVolumetricSunLight())
+                    sources |= 2u;
             }
-            fog_view = { { color.X, color.Y, color.Z },
-                sources,
-                v, view_env != m_vk->getSkyBoxRenderer()->getDummyEnvDescriptorSet(),
+            fog_view = { sources, v, view_env != m_vk->getSkyBoxRenderer()->getDummyEnvDescriptorSet(),
                 pc.m_frame, (pc.m_cache & RESET_CACHE) != 0 ? 1u : 0u, pc.m_steps };
             vkCmdPushConstants(cmd, m_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fog_view), &fog_view);
             vkCmdDispatch(cmd, (FOG_COLUMNS + 7) / 8, (FOG_ROWS + 7) / 8, 1);

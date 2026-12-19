@@ -170,18 +170,25 @@ private:
         FOG_COLUMNS = 128,
         FOG_ROWS = 72,
         FOG_SLICES = 64,
-        FOG_VOLUME_BYTES = 4 * sizeof(float) +
-            FOG_COLUMNS * FOG_ROWS * FOG_SLICES * 2 * sizeof(uint32_t),
+        FOG_VOLUME_WORDS = FOG_COLUMNS * FOG_ROWS * FOG_SLICES,
+        FOG_VOLUME_BYTES = FOG_VOLUME_WORDS * sizeof(uint32_t),
         FOG_HISTORY_HEADER_BYTES = 2 * MAX_CAMERAS * 112,
         FOG_HISTORY_SLICE_BYTES = 3 * sizeof(uint32_t),
-        FOG_HISTORY_BYTES = FOG_HISTORY_HEADER_BYTES +
-            2 * MAX_CAMERAS * FOG_COLUMNS * FOG_ROWS * FOG_SLICES * FOG_HISTORY_SLICE_BYTES,
-        PROBE_FIELD_HEADER_BYTES = 80 + FOG_VOLUME_BYTES * MAX_CAMERAS,
+        FOG_HISTORY_CAMERA_BYTES =
+            2 * FOG_COLUMNS * FOG_ROWS * FOG_SLICES * FOG_HISTORY_SLICE_BYTES,
+        // volume_cameras[4] (64) + volume_info (16) + fog_viewports[4] (64)
+        PROBE_FIELD_HEADER_BYTES = 80 + MAX_CAMERAS * 4 * sizeof(float),
         PROBE_LAYER_BYTES = sizeof(Probe) * PROBE_LEVEL_SIZE + PROBE_LEVEL_SIZE / 8
     };
+    static_assert(PROBE_FIELD_HEADER_BYTES == 144,
+        "ProbeField header must match surfel_gi_volume.glsl");
+    static_assert(PROBE_LAYER_BYTES == 2875648,
+        "ProbeLayer size must match SURFEL_GI_PROBE_LAYER_WORDS");
 
-    unsigned m_probe_layers = MAX_CAMERAS;
+    unsigned m_probe_layers = 1;
+    unsigned m_probe_fog_cameras = 0;
     unsigned m_grid_probe_limit = 0;
+    unsigned m_fog_history_cameras = 0;
     std::array<unsigned, MAX_CAMERAS> m_probe_levels = {};
 
     // RGBA16F, general layout all the time (storage image and sampled)
@@ -270,6 +277,8 @@ private:
     // ------------------------------------------------------------------------
     void createBuffers();
     // ------------------------------------------------------------------------
+    bool ensureFogHistoryCapacity(unsigned needed_cameras, bool& waited);
+    // ------------------------------------------------------------------------
     void createDescriptors(GEVulkanAttachmentTexture* depth,
         GEVulkanAttachmentTexture* normal, GEVulkanAttachmentTexture* vertex_normal);
     // ------------------------------------------------------------------------
@@ -308,6 +317,7 @@ public:
     VkImageView getImageView() const;
     float getLevelDistance() const { return m_level_distance; }
     VkBuffer getProbeField() const { return m_buffers[BI_PROBES].m_buffer; }
+    void prepareProbeField(const std::vector<std::pair<GEVulkanDrawCall*, GEVulkanCamera*> >& views);
 };   // GEVulkanSurfelGI
 
 }
