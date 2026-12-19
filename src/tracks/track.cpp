@@ -2086,6 +2086,13 @@ void Track::loadTrackModel(bool reverse_track, unsigned int mode_id)
         // no temporary materials.xml file, ignore
         (void)e;
     }
+    if (m_ident == "ravenbridge_mansion" ||
+        m_ident == "hole_drop")
+    {
+        material_manager->addEntity(new Material(
+            "stklib_moonDecal_a.png", false, false, false,
+            "additive"));
+    }
     main_loop->renderGUI(3300);
 
     // Start building the scene graph
