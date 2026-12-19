@@ -421,6 +421,7 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     m_instance_capacity = MAX_INSTANCES;
     m_tlas_scratch_size = 0;
     m_cache_version = 0;
+    m_last_update_ms = 0;
     m_frame_counter = 0;
     m_warned_dynamic_limit = false;
     m_built_alphatest = false;
@@ -663,6 +664,8 @@ void GEVulkanRTScene::clear()
         source.m_node->drop();
     m_geometry_sources.clear();
     m_static_material_nodes.clear();
+    m_dynamic_motion.clear();
+    m_last_update_ms = 0;
     m_data_buffer = VK_NULL_HANDLE;
     m_data_memory = VK_NULL_HANDLE;
     m_geometry_count = 0;
@@ -1610,6 +1613,61 @@ void GEVulkanRTScene::destroySkinSet(SkinSet* set)
 }   // destroySkinSet
 
 // ----------------------------------------------------------------------------
+void GEVulkanRTScene::updateDynamicMotion(GERTGeometry& info, float dt, bool snap)
+{
+    if (info.m_owner == 0u || info.m_shading_type == GRTST_GRASS)
+    {
+        info.m_bounds_min[3] = 1.0f;
+        return;
+    }
+    const float cx = 0.5f * (info.m_bounds_min[0] + info.m_bounds_max[0]);
+    const float cy = 0.5f * (info.m_bounds_min[1] + info.m_bounds_max[1]);
+    const float cz = 0.5f * (info.m_bounds_min[2] + info.m_bounds_max[2]);
+    auto it = m_dynamic_motion.find(info.m_owner);
+    if (it == m_dynamic_motion.end())
+    {
+        DynamicMotionState s = {
+            { cx, cy, cz },
+            { info.m_draw_rotation[0], info.m_draw_rotation[1],
+              info.m_draw_rotation[2], info.m_draw_rotation[3] },
+            1.0f, m_frame_counter
+        };
+        m_dynamic_motion.emplace(info.m_owner, s);
+        info.m_bounds_min[3] = 1.0f;
+        return;
+    }
+    DynamicMotionState& s = it->second;
+    if (!snap && dt > 1e-4f && m_frame_counter - s.m_last_frame <= 2)
+    {
+        const float dx = cx - s.m_center[0];
+        const float dy = cy - s.m_center[1];
+        const float dz = cz - s.m_center[2];
+        const float linear_speed = std::sqrt(dx * dx + dy * dy + dz * dz) / dt;
+        const float qdot = std::min(1.0f, std::abs(
+            info.m_draw_rotation[0] * s.m_rotation[0] +
+            info.m_draw_rotation[1] * s.m_rotation[1] +
+            info.m_draw_rotation[2] * s.m_rotation[2] +
+            info.m_draw_rotation[3] * s.m_rotation[3]));
+        const float angular_speed = 2.0f * std::acos(qdot) / dt;
+        const float rate = std::hypot(linear_speed / 3.0f, angular_speed / 1.0f);
+        const float target = 1.0f / (1.0f + rate * rate);
+        const float alpha = target < s.m_gi_influence ?
+            std::min(1.0f, dt * 12.0f) : std::min(1.0f, dt * 4.0f);
+        s.m_gi_influence += (target - s.m_gi_influence) * alpha;
+    }
+    else if (snap)
+    {
+        s.m_gi_influence = 1.0f;
+    }
+    s.m_center[0] = cx;
+    s.m_center[1] = cy;
+    s.m_center[2] = cz;
+    memcpy(s.m_rotation, info.m_draw_rotation, sizeof(s.m_rotation));
+    s.m_last_frame = m_frame_counter;
+    info.m_bounds_min[3] = s.m_gi_influence;
+}   // updateDynamicMotion
+
+// ----------------------------------------------------------------------------
 void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                              const GEVulkanStaticSceneManager& statics,
                              const std::vector<irr::core::vector3df>& cameras)
@@ -1617,6 +1675,11 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
     if (!isReady() || !m_geometry_data)
         return;
     m_frame_counter++;
+    const uint64_t now_ms = GE::getMonoTimeMs();
+    const float raw_dt = m_last_update_ms != 0 ? (now_ms - m_last_update_ms) / 1000.0f : 0.0f;
+    const bool motion_snap = m_last_update_ms == 0 || raw_dt > 0.5f;
+    const float motion_dt = std::min(raw_dt, 0.1f);
+    m_last_update_ms = now_ms;
     // The buffers of this frame are not used by the gpu (frames in flight + 1
     // of them), and the submit makes the host write visible. The mapped memory
     // is only written, never read
@@ -1680,6 +1743,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
         }
         t.m_instance_count = (uint32_t)m_static_instances.size();
         t.m_instance_static = true;
+        m_dynamic_motion.clear();
         destroyUnusedMeshBLAS();
         return;
     }
@@ -1745,6 +1809,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
             GERTGeometry info = blas->m_infos[g];
             setDynamicMaterial(info, node, s.m_buffers[g]);
             setSurfelTransform(info, node, s.m_mesh, s.m_buffers[g], instance.transform, world_bounds);
+            updateDynamicMotion(info, motion_dt, motion_snap);
             mapped_addr[geometry_count++] = info;
         }
     }
@@ -1951,6 +2016,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
                         skins[g].m_material_index);
                     setSurfelTransform(info, skins[g].m_node, skins[g].m_buffer,
                         skins[g].m_material_index, instance.transform, world_bounds);
+                    updateDynamicMotion(info, motion_dt, motion_snap);
                     mapped_addr[geometry_count++] = info;
                 }
                 t.m_skin_dispatches = dispatches;
@@ -1973,11 +2039,21 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
     t.m_instance_count = instance_count;
     t.m_active_geometries = uint32_t(geometry_count);
     t.m_instance_static = instance_count == m_static_instances.size();
+    if ((m_frame_counter & 63u) == 0u)
+    {
+        for (auto it = m_dynamic_motion.begin(); it != m_dynamic_motion.end(); )
+        {
+            if (m_frame_counter - it->second.m_last_frame > 120)
+                it = m_dynamic_motion.erase(it);
+            else
+                ++it;
+        }
+    }
     destroyUnusedMeshBLAS();
 }   // update
 
 // ----------------------------------------------------------------------------
-void GEVulkanRTScene::buildTopLevel(VkCommandBuffer cmd)
+void GEVulkanRTScene::buildTopLevel(VkCommandBuffer cmd, bool async)
 {
     if (!isReady())
         return;
@@ -1985,6 +2061,8 @@ void GEVulkanRTScene::buildTopLevel(VkCommandBuffer cmd)
     if (!t.m_dirty)
         return;
     t.m_dirty = false;
+    const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+        (async ? 0 : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     SkinSet* skin_set = t.m_skin_active && m_skin_set &&
         m_skin_pipeline != VK_NULL_HANDLE ? m_skin_set.get() : NULL;
     const bool grass = !t.m_grass_updates.empty() &&
@@ -2039,9 +2117,7 @@ void GEVulkanRTScene::buildTopLevel(VkCommandBuffer cmd)
             VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
         barrier.dstAccessMask = barrier.srcAccessMask;
         vkCmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-            VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+            readers | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, 1,
             &barrier, 0, NULL, 0, NULL);
@@ -2237,8 +2313,7 @@ void GEVulkanRTScene::buildTopLevel(VkCommandBuffer cmd)
     vkCmdPipelineBarrier(cmd,
         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, NULL, 0,
+        readers, 0, 1, &barrier, 0, NULL, 0,
         NULL);
 }   // buildTopLevel
 

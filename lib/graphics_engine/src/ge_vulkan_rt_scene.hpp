@@ -10,6 +10,7 @@ namespace irr { namespace scene { class ISceneNode; } }
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace irr
@@ -469,6 +470,16 @@ private:
     // created with
     uint64_t m_cache_version;
 
+    struct DynamicMotionState
+    {
+        float m_center[3];
+        float m_rotation[4];
+        float m_gi_influence;
+        uint64_t m_last_frame;
+    };
+    std::unordered_map<uint32_t, DynamicMotionState> m_dynamic_motion;
+    uint64_t m_last_update_ms;
+
     uint64_t m_frame_counter;
 
     bool m_warned_dynamic_limit;
@@ -547,6 +558,8 @@ private:
     // ------------------------------------------------------------------------
     void destroySkinSet(SkinSet* set);
     // ------------------------------------------------------------------------
+    void updateDynamicMotion(GERTGeometry& info, float dt, bool snap);
+    // ------------------------------------------------------------------------
     void updateDescriptorSet();
     // ------------------------------------------------------------------------
     bool buildAccelerationStructures(
@@ -616,7 +629,8 @@ public:
     // new BLAS and the TLAS of the current buffer index if its instances
     // changed in update, outside any render pass and before the ray tracing
     // pass. The TLAS is visible to the fragment shaders after it
-    void buildTopLevel(VkCommandBuffer cmd);
+    void buildTopLevel(VkCommandBuffer cmd, bool async = false);
+    bool needsTopLevel(unsigned index) const { return isReady() && m_top_levels[index].m_dirty; }
     // ------------------------------------------------------------------------
     uint32_t getGeometryCount() const              { return m_geometry_count; }
     // ------------------------------------------------------------------------
