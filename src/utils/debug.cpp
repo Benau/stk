@@ -110,6 +110,7 @@ enum DebugMenuCommand
     DEBUG_GE_GI,
     DEBUG_GE_GI_FRAME_CACHE,
     DEBUG_GE_GI_PROFILE,
+    DEBUG_GE_GI_VIEW,
     DEBUG_GE_SR,
     DEBUG_GE_STOCHASTIC_REFLECTION,
     DEBUG_GE_DR,
@@ -459,6 +460,24 @@ bool handleContextMenuAction(s32 cmd_id)
         GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
         rt.m_gi_profile = !rt.m_gi_profile;
         Log::info("Debug", "GI profile %s", rt.m_gi_profile ? "on" : "off");
+        break;
+    }
+#endif
+    case DEBUG_GE_GI_VIEW:
+#ifndef SERVER_ONLY
+    {
+        GE::GEVulkanDriver* vk = GE::getVKDriver();
+        if (vk)
+        {
+            // A constant of the lighting shader, so the render target is
+            // created again like when the global illumination is toggled
+            GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
+            rt.m_gi_debug_view = (rt.m_gi_debug_view + 1) % GE::GIDV_COUNT;
+            static const char* names[GE::GIDV_COUNT] =
+                {"normal", "irradiance", "coverage", "no GI"};
+            Log::info("Debug", "GI debug view: %s", names[rt.m_gi_debug_view]);
+            vk->updateDriver(true/*scale_changed*/);
+        }
         break;
     }
 #endif
@@ -1448,6 +1467,8 @@ bool onEvent(const SEvent &event)
                 DEBUG_GE_GI_FRAME_CACHE);
             sub->addItem(L"Toggle GE GI profile (gpu time in the log)",
                 DEBUG_GE_GI_PROFILE);
+            sub->addItem(L"Cycle GE GI view (irradiance, coverage, no GI)",
+                DEBUG_GE_GI_VIEW);
             sub->addItem(L"Toggle GE Solid Reflection", DEBUG_GE_SR);
             sub->addItem(L"Toggle GE stochastic reflection",
                 DEBUG_GE_STOCHASTIC_REFLECTION);

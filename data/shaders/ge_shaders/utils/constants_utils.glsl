@@ -54,6 +54,9 @@ layout (constant_id = 17) const bool u_solid_reflection_image = false;
 // the radiance premultiplied by its coverage, which is upsampled and mixed
 // with the specular IBL by the coverage (needs u_solid_reflection_image)
 layout (constant_id = 18) const bool u_stochastic_reflection = false;
+// Of deferred_pbr.frag, what it shows instead of the lit color, GEGIDebugView
+// (0 is the normal image, the others are compiled out of it then)
+layout (constant_id = 19) const uint u_gi_debug_view = 0;
 // Gloss (specval of the OpenGL renderer) of a pixel which reflects, see
 // SSRIsReflective
 const float SOLID_REFLECTION_MIN_GLOSS = 0.5;

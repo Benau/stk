@@ -138,7 +138,12 @@ void main()
     if (u_ssao)
         ao = texelFetch(u_ssao_texture, ivec2(gl_FragCoord.xy), 0).x;
     if (u_surfel_gi)
+    {
         gi = texelFetch(u_surfel_gi_texture, ivec2(gl_FragCoord.xy), 0);
+        // GIDV_NO_GI, the environment lights it as if nothing is traced
+        if (u_gi_debug_view == 3)
+            gi = vec4(0.0);
+    }
     if ((u_rt_shadow_type & GST_SUN) != 0)
     {
         rt_shadow = sampleRTShadow(xpos, normal, 0);
@@ -151,5 +156,10 @@ void main()
         diffuse_color, normal, xpos, eyedir, 1.0 - pbr.x, pbr.y,
         world_position.xyz);
     hdr = handleFog(hdr, xpos);
+    // GIDV_GI and GIDV_COVERAGE
+    if (u_gi_debug_view == 1)
+        hdr = gi.rgb;
+    else if (u_gi_debug_view == 2)
+        hdr = vec3(gi.a);
     o_color = vec4(hdr, 1.0);
 }

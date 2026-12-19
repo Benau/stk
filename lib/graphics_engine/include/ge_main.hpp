@@ -92,6 +92,17 @@ inline bool isDisplaceReflectionHiZ(GEDisplaceReflectionType t)
                 { return t >= GDRT_SSR_HIZ100 && t <= GDRT_SSR_HIZ400; }
 // Settings of ray tracing (needs VK_KHR_ray_query, see isRayTracing()), the
 // features below do nothing if m_enabled is false
+enum GEGIDebugView : unsigned
+{
+    GIDV_NONE = 0,
+    // The irradiance of the surfels (HDR, before the tonemap)
+    GIDV_GI,
+    // The coverage of the surfels (the alpha of the irradiance)
+    GIDV_COVERAGE,
+    // The lit scene as if the surfels didn't exist (the environment only)
+    GIDV_NO_GI,
+    GIDV_COUNT
+};
 struct GERayTracingConfig
 {
     // Global switch
@@ -145,6 +156,12 @@ struct GERayTracingConfig
     // same) and it can be changed at any time, nothing is created or
     // recorded while it's false
     bool m_gi_profile;
+    // What the lighting pass shows instead of the lit scene (GEGIDebugView),
+    // to see the irradiance of the surfels and their coverage, or the scene
+    // without them, GIDV_NONE is the normal image. It's a constant of the
+    // lighting shader (compiled out if it's none) so it needs the render
+    // target to be created again if it changes
+    unsigned m_gi_debug_view;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -159,6 +176,7 @@ struct GERayTracingConfig
         m_gi = false;
         m_gi_frame_cache = true;
         m_gi_profile = false;
+        m_gi_debug_view = 0;
     }
 };
 enum GEShadowType : unsigned
