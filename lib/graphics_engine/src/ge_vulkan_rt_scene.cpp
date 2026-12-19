@@ -21,8 +21,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
-#include <set>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -297,8 +298,59 @@ void collectDynamicNode(irr::scene::ISceneNode* node,
 }   // collectDynamicNode
 
 // ----------------------------------------------------------------------------
-// What changes of a geometry of a dynamic node (the material id of the mesh
-// textures, uv shift, hue and custom vertex color)
+void setSurfelGIMaterialFootprint(GERTGeometry& info, const GESPMBuffer& buffer)
+{
+    const auto* vertices = static_cast<const irr::video::S3DVertexSkinnedMesh*>(buffer.getVertices());
+    const auto* indices = buffer.getIndices();
+    double weighted[3] = {};
+    double total_weight = 0.0;
+    std::array<float, 4> minimum, maximum;
+    minimum.fill(std::numeric_limits<float>::max());
+    maximum.fill(std::numeric_limits<float>::lowest());
+    for (uint32_t first = 0; first + 2 < buffer.getIndexCount(); first += 3)
+    {
+        if (std::max({indices[first], indices[first + 1], indices[first + 2]}) >= buffer.getVertexCount())
+            continue;
+        const auto& origin = vertices[indices[first]].m_position;
+        const auto cross = (vertices[indices[first + 1]].m_position - origin).crossProduct(
+            vertices[indices[first + 2]].m_position - origin);
+        const double area = cross.getLength();
+        if (!(area > 0.0))
+            continue;
+        for (unsigned corner = 0; corner < 3; ++corner)
+        {
+            const auto& vertex = vertices[indices[first + corner]];
+            const auto color = srgb255ToLinearFromSColor(vertex.m_color);
+            weighted[0] += area * color.getRed();
+            weighted[1] += area * color.getGreen();
+            weighted[2] += area * color.getBlue();
+            for (unsigned component = 0; component < minimum.size(); ++component)
+            {
+                const float uv = MiniGLM::toFloat32(vertex.m_all_uvs[component]);
+                minimum[component] = std::min(minimum[component], uv);
+                maximum[component] = std::max(maximum[component], uv);
+            }
+        }
+        total_weight += 3.0 * area;
+    }
+    info.m_surfel_gi_vertex_color = 0xffffffffu;
+    if (total_weight == 0.0)
+        return;
+    info.m_surfel_gi_vertex_color = irr::video::SColor(255,
+        std::lround(weighted[0] / total_weight), std::lround(weighted[1] / total_weight),
+        std::lround(weighted[2] / total_weight)).color;
+    auto pack_uv = [](const std::array<float, 4>& uv, unsigned component)
+    {
+        return uint32_t(uint16_t(MiniGLM::toFloat16(uv[component]))) |
+            (uint32_t(uint16_t(MiniGLM::toFloat16(uv[component + 1]))) << 16);
+    };
+    for (unsigned component = 0; component < minimum.size(); component += 2)
+    {
+        info.m_surfel_gi_uv_bounds[component] = pack_uv(minimum, component);
+        info.m_surfel_gi_uv_bounds[component + 1] = pack_uv(maximum, component);
+    }
+}
+
 void setDynamicMaterial(GERTGeometry& info, irr::scene::ISceneNode* node,
                         unsigned material_index)
 {
@@ -306,9 +358,11 @@ void setDynamicMaterial(GERTGeometry& info, irr::scene::ISceneNode* node,
     info.m_material_id = node->getTextureDescriptorID(material_index);
     const irr::video::SMaterial& cm = m;
     const irr::core::matrix4& texture_matrix = cm.getTextureMatrix(0);
-    info.m_uv_shift[0] = texture_matrix[8];
-    info.m_uv_shift[1] = texture_matrix[9];
+    info.m_uv_shift[0] = info.m_shading_type == GRTST_GRASS ? 0.0f : texture_matrix[8];
+    info.m_uv_shift[1] = info.m_shading_type == GRTST_GRASS ? 0.0f : texture_matrix[9];
     const std::shared_ptr<GERenderInfo>& ri = m.getRenderInfo();
+    if (!ri)
+        return;
     info.m_hue = cm.isColorizable() && ri->getHue() > 0.0f ?
         ri->getHue() : 0.0f;
     info.m_vertex_color = srgb255ToLinearFromSColor(ri->getVertexColor()).color;
@@ -327,6 +381,7 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     m_blas_buffer = VK_NULL_HANDLE;
     m_blas_memory = VK_NULL_HANDLE;
     m_blas = VK_NULL_HANDLE;
+    m_surfel_gi_material_offset = 0;
     m_instance_capacity = MAX_INSTANCES;
     m_tlas_scratch_size = 0;
     m_cache_version = 0;
@@ -347,7 +402,7 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     m_triangle_count = 0;
     m_build_count = 0;
 
-    std::array<VkDescriptorSetLayoutBinding, 4> bindings = {};
+    std::array<VkDescriptorSetLayoutBinding, 5> bindings = {};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     bindings[1].binding = 1;
@@ -357,6 +412,8 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     // The mesh cache of the driver
     bindings[3].binding = 3;
     bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[4].binding = 4;
+    bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     for (auto& b : bindings)
     {
         b.descriptorCount = 1;
@@ -364,6 +421,7 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
         b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT |
             VK_SHADER_STAGE_COMPUTE_BIT;
     }
+    bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo layout_info = {};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layout_info.bindingCount = bindings.size();
@@ -379,7 +437,7 @@ GEVulkanRTScene::GEVulkanRTScene(GEVulkanDriver* vk)
     const unsigned set_count = GEVulkanDriver::getMaxFrameInFlight() + 1;
     sizes[0].descriptorCount = set_count;
     sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    sizes[1].descriptorCount = set_count * 3;
+    sizes[1].descriptorCount = set_count * 4;
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool_info.poolSizeCount = sizes.size();
@@ -434,7 +492,8 @@ GEVulkanRTScene::~GEVulkanRTScene()
 // Nothing uses the sets while the scene is built (clear waits for the device)
 void GEVulkanRTScene::updateDescriptorSet()
 {
-    VkDescriptorBufferInfo data_info = { m_data_buffer, 0, VK_WHOLE_SIZE };
+    VkDescriptorBufferInfo data_info = { m_data_buffer, 0, m_surfel_gi_material_offset };
+    VkDescriptorBufferInfo material_info = { m_data_buffer, m_surfel_gi_material_offset, VK_WHOLE_SIZE };
     GEVulkanMeshCache* mesh_cache = m_vk->getVulkanMeshCache();
     VkDescriptorBufferInfo cache_info =
         { getMeshCacheDescriptorBuffer(mesh_cache), 0, VK_WHOLE_SIZE };
@@ -448,7 +507,7 @@ void GEVulkanRTScene::updateDescriptorSet()
         as_write.pAccelerationStructures = &m_top_levels[set].m_tlas;
         VkDescriptorBufferInfo geometry_info =
             { m_geometry_data->getHostBuffer()[set], 0, VK_WHOLE_SIZE };
-        std::array<VkWriteDescriptorSet, 4> writes = {};
+        std::array<VkWriteDescriptorSet, 5> writes = {};
         for (unsigned i = 0; i < writes.size(); i++)
         {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -465,6 +524,8 @@ void GEVulkanRTScene::updateDescriptorSet()
         writes[2].pBufferInfo = &geometry_info;
         writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[3].pBufferInfo = &cache_info;
+        writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[4].pBufferInfo = &material_info;
         vkUpdateDescriptorSets(m_vk->getDevice(), writes.size(),
             writes.data(), 0, NULL);
         m_top_levels[set].m_cache_version =
@@ -561,6 +622,7 @@ void GEVulkanRTScene::clear()
     for (GeometrySource& source : m_geometry_sources)
         source.m_node->drop();
     m_geometry_sources.clear();
+    m_static_material_nodes.clear();
     m_blas = VK_NULL_HANDLE;
     m_blas_buffer = m_data_buffer = VK_NULL_HANDLE;
     m_blas_memory = m_data_memory = VK_NULL_HANDLE;
@@ -854,9 +916,10 @@ bool GEVulkanRTScene::createGeometryData(
                                         const std::vector<GERTGeometry>& infos)
 {
     const size_t size = infos.size() * sizeof(GERTGeometry);
+    const size_t geometry_bytes = size + MAX_DYNAMIC_GEOMETRIES * sizeof(GERTGeometry);
     m_geometry_data.reset(new GEVulkanDynamicBuffer(
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        size + MAX_DYNAMIC_GEOMETRIES * sizeof(GERTGeometry),
+        geometry_bytes,
         GEVulkanDriver::getMaxFrameInFlight() + 1, 0));
     // Every buffer has the built data (the static geometries), so any of them
     // can be used right after the build (and always without
@@ -907,6 +970,7 @@ GEVulkanRTScene::MeshBLAS* GEVulkanRTScene::getMeshBLAS(
             sizeof(uint16_t) + buffer->getIBOOffset());
         info.m_shading_type = shading_types[g];
         info.m_flags = GRTGF_CACHE_VERTEX | GRTGF_CACHE_INDEX;
+        setSurfelGIMaterialFootprint(info, *buffer);
         ret->m_infos.push_back(info);
 
         VkAccelerationStructureGeometryKHR geometry = {};
@@ -1398,6 +1462,7 @@ std::unique_ptr<GEVulkanRTScene::SkinSet> GEVulkanRTScene::createSkinSet(
             sizeof(uint16_t) + b->getIBOOffset());
         info.m_shading_type = shading_types[g];
         info.m_flags = GRTGF_CACHE_INDEX;
+        setSurfelGIMaterialFootprint(info, *b);
         set->m_infos.push_back(info);
         // The static part of a vertex is 8 words in the mesh cache, the joints
         // and weights (4 words) are after the indices, indexed by the vertex
@@ -1515,6 +1580,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
         (GERTGeometry*)m_geometry_data->getMappedAddr()[buffer_idx];
     VmaAllocator allocator = m_vk->getVmaAllocator();
     const size_t static_count = m_geometry_count;
+    t.m_active_geometries = uint32_t(static_count);
 
     GEVulkanMeshCache* mesh_cache = m_vk->getVulkanMeshCache();
     const uint64_t cache_version =
@@ -1547,24 +1613,19 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
         GEVulkanFeatures::supportsBaseVertexRendering() && mesh_cache &&
         mesh_cache->getBuffer() != VK_NULL_HANDLE;
 
-    for (const GeometrySource& source : m_geometry_sources)
+    for (auto* node : m_static_material_nodes)
+        node->refreshTextureDescriptorID();
+    for (size_t index = 0; index < static_count; ++index)
     {
-        if (source.m_material_index >= source.m_node->getMaterialCount())
-            continue;
-        const irr::video::SMaterial& material =
-            source.m_node->getMaterial(source.m_material_index);
-        const auto& matrix = material.getTextureMatrix(0);
-        auto& geometry = mapped_addr[source.m_geometry_index];
-        geometry.m_uv_shift[0] = matrix[8];
-        geometry.m_uv_shift[1] = matrix[9];
+        const GeometrySource& source = m_geometry_sources[index];
+        if (source.m_material_index < source.m_node->getMaterialCount())
+            setDynamicMaterial(mapped_addr[index], source.m_node, source.m_material_index);
     }
     if (!dynamic)
     {
         t.m_skin_active = false;
-        if (!m_geometry_sources.empty())
-            vmaFlushAllocation(allocator,
-                m_geometry_data->getHostMemory()[buffer_idx], 0,
-                static_count * sizeof(GERTGeometry));
+        vmaFlushAllocation(allocator, m_geometry_data->getHostMemory()[buffer_idx],
+            0, static_count * sizeof(GERTGeometry));
         // The static BLAS only (the grass is found with the dynamic nodes)
         VkAccelerationStructureInstanceKHR* static_instances =
             (VkAccelerationStructureInstanceKHR*)t.m_instance_mapped;
@@ -1881,6 +1942,7 @@ void GEVulkanRTScene::update(irr::scene::ISceneNode* root,
         t.m_dirty = true;
     }
     t.m_instance_count = instance_count;
+    t.m_active_geometries = uint32_t(geometry_count);
     t.m_instance_static = instance_count == 1;
     destroyUnusedMeshBLAS();
 }   // update
@@ -2188,8 +2250,6 @@ bool GEVulkanRTScene::build(irr::scene::ISceneNode* root,
     for (RTSource& s : sources)
     {
         GESPMBuffer* buffer = s.m_buffer;
-        irr::video::SMaterial& m = s.m_node->getMaterial(s.m_material_index);
-        const std::shared_ptr<GERenderInfo>& ri = m.getRenderInfo();
         s.m_node->updateAbsolutePosition();
         const irr::core::matrix4& abs = s.m_node->getAbsoluteTransformation();
         irr::core::matrix4 normal_matrix;
@@ -2201,25 +2261,15 @@ bool GEVulkanRTScene::build(irr::scene::ISceneNode* root,
         GERTGeometry info = {};
         info.m_vertex_offset = (uint32_t)vertices.size();
         info.m_index_offset = (uint32_t)indices.size();
-        info.m_material_id = s.m_node->getTextureDescriptorID(
-            s.m_material_index);
         info.m_shading_type = s.m_shading_type;
-        // Same as ObjectData::init, update() keeps them current, the const
-        // overload doesn't create a texture matrix
-        const irr::video::SMaterial& cm = m;
-        const irr::core::matrix4& texture_matrix = cm.getTextureMatrix(0);
-        info.m_uv_shift[0] = texture_matrix[8];
-        info.m_uv_shift[1] = texture_matrix[9];
-        info.m_hue = cm.isColorizable() && ri->getHue() > 0.0f ?
-            ri->getHue() : 0.0f;
-        info.m_vertex_color =
-            srgb255ToLinearFromSColor(ri->getVertexColor()).color;
-        if (cm.TextureLayer[0].TextureMatrix)
-        {
-            s.m_node->grab();
-            m_geometry_sources.push_back({ s.m_node, s.m_material_index,
-                infos.size() });
-        }
+        info.m_flags = GRTGF_STATIC;
+        info.m_bounds_min[3] = 1.0f;
+        setDynamicMaterial(info, s.m_node, s.m_material_index);
+        setSurfelGIMaterialFootprint(info, *buffer);
+        s.m_node->grab();
+        if (m_static_material_nodes.empty() || m_static_material_nodes.back() != s.m_node)
+            m_static_material_nodes.push_back(s.m_node);
+        m_geometry_sources.push_back({ s.m_node, s.m_material_index });
 
         const irr::video::S3DVertexSkinnedMesh* src =
             static_cast<const irr::video::S3DVertexSkinnedMesh*>(
@@ -2244,7 +2294,7 @@ bool GEVulkanRTScene::build(irr::scene::ISceneNode* root,
             v.m_position[1] = pos.Y;
             v.m_position[2] = pos.Z;
             v.m_normal = packSnorm1010102(normal.X, normal.Y, normal.Z, 0);
-            v.m_color = src[i].m_color.color;
+            v.m_color = srgb255ToLinearFromSColor(src[i].m_color).color;
             v.m_uv = (uint32_t)(uint16_t)src[i].m_all_uvs[0] |
                 ((uint32_t)(uint16_t)src[i].m_all_uvs[1] << 16);
             v.m_uv_two = (uint32_t)(uint16_t)src[i].m_all_uvs[2] |
@@ -2274,19 +2324,21 @@ bool GEVulkanRTScene::build(irr::scene::ISceneNode* root,
     // The output vertices of the skinned nodes are after the static data,
     // aligned to the vertex (offsets of GERTGeometry are in units of
     // GERTVertex), only if the mesh cache is used
-    VkDeviceSize data_buffer_size = 0;
     VkDeviceSize region_end = (data.size() + sizeof(GERTVertex) - 1) /
         sizeof(GERTVertex) * sizeof(GERTVertex);
     if (GEVulkanFeatures::supportsBaseVertexRendering())
     {
         m_skin_region_offset = region_end;
         region_end += SKIN_DATA_BYTES;
-        data_buffer_size = region_end;
         VmaVirtualBlockCreateInfo block_info = {};
         block_info.size = SKIN_DATA_BYTES;
         if (vmaCreateVirtualBlock(&block_info, &m_skin_block) != VK_SUCCESS)
             m_skin_block = VK_NULL_HANDLE;
     }
+    m_surfel_gi_material_offset = region_end + getPadding(region_end,
+        m_vk->getPhysicalDeviceProperties().limits.minStorageBufferOffsetAlignment);
+    const VkDeviceSize data_buffer_size = m_surfel_gi_material_offset +
+        (static_count + MAX_DYNAMIC_GEOMETRIES) * 2 * sizeof(uint32_t);
     if (!createDeviceBuffer(data.data(), data.size(),
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |

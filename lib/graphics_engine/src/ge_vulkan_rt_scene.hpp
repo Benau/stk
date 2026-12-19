@@ -58,10 +58,7 @@ struct GERTVertex
 };
 
 // Per geometry data of the acceleration structure, indexed by the geometry
-// index of a ray hit (std430, 32 bytes), offsets are in units of
-// GERTVertex and uint32_t of the data buffer. Only m_uv_shift, m_hue and
-// m_vertex_color can change after the build (GEVulkanRTScene::update), the
-// rest is baked with the acceleration structure
+// index of a ray hit. Offsets are in units of GERTVertex and uint32_t.
 struct GERTGeometry
 {
     uint32_t m_vertex_offset;
@@ -77,7 +74,17 @@ struct GERTGeometry
     uint32_t m_vertex_color;
     // GERTGeometryFlag
     uint32_t m_flags;
+    uint32_t m_owner;
+    uint32_t m_surfel_gi_vertex_color;
+    uint32_t m_deformed_position_word = UINT32_MAX;
+    alignas(16) float m_transform[3][4];
+    uint32_t m_surfel_gi_uv_bounds[4];
+    // xyz: world bounds min, w: GI influence weight in [0, 1] (attenuated for fast movers/rotators)
+    alignas(16) float m_bounds_min[4];
+    alignas(16) float m_bounds_max[4];
+    alignas(16) float m_draw_rotation[4];
 };
+static_assert(sizeof(GERTGeometry) == 160, "RT geometry shader stride");
 
 // Mask of the instances of the TLAS, the static BLAS and the instances of the
 // dynamic nodes have their own bit, so a ray can see only the static scene
@@ -96,7 +103,10 @@ enum GERTGeometryFlag : uint32_t
     GRTGF_CACHE_VERTEX = 1,
     // The indices are 16 bit ones in the mesh cache (m_index_offset is a
     // 16 bit index from the start of the mesh cache buffer)
-    GRTGF_CACHE_INDEX = 2
+    GRTGF_CACHE_INDEX = 2,
+    GRTGF_STATIC = 4,
+    // Low swaying ground grass (tufts or track-wide vertical blade strips)
+    GRTGF_GROUND_GRASS = 8
 };
 
 // All the static nodes (those with GRTT_STATIC in the render info of the
@@ -163,16 +173,20 @@ private:
 
     VmaAllocation m_data_memory;
 
-    // Only materials with a texture matrix need updating after the build.
+    VkDeviceSize m_surfel_gi_material_offset;
+
+    // Where the (mutable) GERTGeometry of a geometry comes from, the order is
+    // the one of the geometries of the BLAS
     struct GeometrySource
     {
         // Grabbed, so it's valid until clear()
         irr::scene::ISceneNode* m_node;
         unsigned m_material_index;
-        size_t m_geometry_index;
     };
 
     std::vector<GeometrySource> m_geometry_sources;
+
+    std::vector<irr::scene::ISceneNode*> m_static_material_nodes;
 
     // GERTGeometry array, one host visible buffer per getCurrentBufferIdx()
     // (frames in flight + 1) so it's written directly without any barrier or
@@ -217,8 +231,8 @@ private:
         VkDeviceAddress m_scratch_address;
         // Instances written to m_instance_buffer
         uint32_t m_instance_count;
-        // The instance buffer / the geometry buffer has only what the build
-        // has (the static BLAS), so the dynamic ray tracing was off
+        uint32_t m_active_geometries = 0;
+        // Only static BLAS instances are in the instance buffer.
         bool m_instance_static;
         // The TLAS has to be built again with the instance buffer
         bool m_dirty;
@@ -561,6 +575,8 @@ public:
             m_top_levels[0].m_tlas != VK_NULL_HANDLE;
     }
     // ------------------------------------------------------------------------
+    uint32_t getActiveGeometries(unsigned buffer_idx) const
+                       { return m_top_levels[buffer_idx].m_active_geometries; }
     VkAccelerationStructureKHR getTLAS(unsigned buffer_idx) const
                                     { return m_top_levels[buffer_idx].m_tlas; }
     // ------------------------------------------------------------------------
@@ -585,9 +601,7 @@ public:
     //   found under root, and the skinned BLAS), the BLAS of new meshes and
     //   a new skinned BLAS are created (not built, see buildTopLevel)
     // - the joint matrices of the skinned nodes
-    // Only if GERayTracingConfig::m_dynamic_objects is true, otherwise the buffers
-    // are restored (once) to what the build wrote. Nothing is written if not
-    // isReady(). root is not changed
+    // Static materials are refreshed even when dynamic objects are disabled.
     // cameras are the absolute positions of the cameras of the frame
     void update(irr::scene::ISceneNode* root,
                 const GEVulkanStaticSceneManager& statics,

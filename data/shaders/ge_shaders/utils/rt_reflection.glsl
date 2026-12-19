@@ -38,6 +38,8 @@
 //   utils/global_light_data.glsl, utils/pbr_light.glsl, utils/rt_utils.glsl and
 //   utils/rt_scene.glsl
 
+#include "rt_cutout_material.glsl"
+
 // The albedo of solid.frag and normalmap.frag (hue, vertex color and the
 // texture)
 vec3 getSolidAlbedo(int base, vec2 uv, float lod, float hue,
@@ -93,28 +95,9 @@ void getHitMaterial(RTGeometry geometry, int base, vec2 uv, vec2 uv_two,
                     float camera_distance, out vec3 diffuse_color,
                     out vec3 pbr, inout vec3 normal)
 {
-    if (geometry.m_shading_type == RT_SHADING_ALPHATEST ||
-        geometry.m_shading_type == RT_SHADING_UNLIT ||
-        geometry.m_shading_type == RT_SHADING_GRASS)
+    if (hasRTAlphaTest(geometry.m_shading_type))
     {
-        // alphatest.frag and unlit.frag (the alpha was tested by the ray),
-        // the hue only changes the hue of the color
-        vec3 tex_color = sampleHitTexture(base, 0, uv, lod).rgb;
-        if (geometry.m_hue > 0.0)
-        {
-            vec3 old_hsv = rgbToHsv(tex_color);
-            tex_color = hsvToRgb(vec3(geometry.m_hue, old_hsv.y, old_hsv.z));
-        }
-        // The vertex color of grass.vert is white
-        if (geometry.m_shading_type == RT_SHADING_GRASS)
-            diffuse_color = tex_color;
-        else
-            diffuse_color = tex_color * vertex_color.rgb;
-        // unlit.frag has only a little emissive, no gloss and no metallic
-        if (geometry.m_shading_type == RT_SHADING_UNLIT)
-            pbr = vec3(0.0, 0.0, 0.4);
-        else
-            pbr = sampleHitTexture(base, 2, uv, lod).xyz;
+        getRTCutoutMaterial(geometry, base, uv, lod, vertex_color.rgb, diffuse_color, pbr);
         return;
     }
     if (geometry.m_shading_type == RT_SHADING_DECAL)
@@ -258,8 +241,7 @@ vec3 shadeHit(uint geometry_index, uint primitive, vec2 b, float hit_distance,
 // what a miss is, the environment or the lit color which is already there),
 // hdr is the lit color of the closest hit otherwise, hit_distance its distance
 // from the origin (0 without a hit) and moving is true if it's a node which can
-// move (the static scene is the first instance of GEVulkanRTScene, every
-// other one is a dynamic node or the grass). direction is normalized
+// move (a dynamic node or grass). direction is normalized
 bool traceReflection(vec3 origin, vec3 direction, out vec3 hdr,
                      out float hit_distance, out bool moving)
 {
@@ -277,10 +259,10 @@ bool traceReflection(vec3 origin, vec3 direction, out vec3 hdr,
         return false;
     }
     hit_distance = rayQueryGetIntersectionTEXT(ray_query, true);
-    moving = rayQueryGetIntersectionInstanceIdEXT(ray_query, true) != 0;
     uint geometry_index =
         uint(rayQueryGetIntersectionInstanceCustomIndexEXT(ray_query, true)) +
         uint(rayQueryGetIntersectionGeometryIndexEXT(ray_query, true));
+    moving = (u_rt_geometries[geometry_index].m_flags & RT_GEOMETRY_STATIC) == 0u;
     hdr = shadeHit(geometry_index,
         uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray_query, true)),
         rayQueryGetIntersectionBarycentricsEXT(ray_query, true),
