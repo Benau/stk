@@ -92,6 +92,20 @@ inline bool isDisplaceReflectionHiZ(GEDisplaceReflectionType t)
                 { return t >= GDRT_SSR_HIZ100 && t <= GDRT_SSR_HIZ400; }
 // Settings of ray tracing (needs VK_KHR_ray_query, see isRayTracing()), the
 // features below do nothing if m_enabled is false
+enum GEGITraceExperiment : unsigned
+{
+    GITE_NONE = 0,
+    // A hit has a grey color (the vertex color) instead of the textures
+    GITE_NO_TEXTURES,
+    // A hit of the sun is not tested by a shadow ray
+    GITE_NO_SHADOW,
+    // Both of them
+    GITE_NO_TEXTURES_NO_SHADOW,
+    // A hit has a constant color, nothing of it is fetched or lit (what is
+    // left is the cost of the rays, the surfels and the sky)
+    GITE_NO_SHADING,
+    GITE_COUNT
+};
 enum GEGIDebugView : unsigned
 {
     GIDV_NONE = 0,
@@ -175,6 +189,11 @@ struct GERayTracingConfig
     // Without the surfel GI m_ssao_radius is the radius, as always. It can be
     // changed at any time
     bool m_gi_ao_radius;
+    // An experiment to measure the trace pass of the surfel GI with
+    // m_gi_profile, GEGITraceExperiment: it skips a part of the lighting of
+    // the hits of the rays, so the image is wrong while it's not
+    // GITE_NONE. It can be changed at any time
+    unsigned m_gi_trace_experiment;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -192,6 +211,7 @@ struct GERayTracingConfig
         m_gi_debug_view = 0;
         m_gi_spawn_bias = false;
         m_gi_ao_radius = false;
+        m_gi_trace_experiment = 0;
     }
 };
 enum GEShadowType : unsigned

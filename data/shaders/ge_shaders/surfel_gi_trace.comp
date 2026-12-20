@@ -44,6 +44,8 @@ layout(local_size_x = 64) in;
 // albedo and this, so with an albedo up to 1 / RT_HIT_AMBIENT_SCALE a closed
 // space is still not brighter than an open one
 #define RT_HIT_AMBIENT_SCALE 3.0
+// The hits can skip a part of their lighting (pc.m_options), to measure it
+#define RT_HIT_EXPERIMENT
 
 layout(set = 4, binding = 0) uniform samplerCube u_diffuse;
 layout(set = 4, binding = 1) uniform samplerCube u_specular;
@@ -149,6 +151,9 @@ vec3 traceSurfelRays(Surfel surfel, uint seed, uint count,
 // ----------------------------------------------------------------------------
 void main()
 {
+    g_hit_no_textures = (pc.m_options & SURFEL_OPTION_HIT_NO_TEXTURES) != 0u;
+    g_hit_no_shadow = (pc.m_options & SURFEL_OPTION_HIT_NO_SHADOW) != 0u;
+    g_hit_no_shading = (pc.m_options & SURFEL_OPTION_HIT_NO_SHADING) != 0u;
     uint index = gl_GlobalInvocationID.x;
     float steps = pc.m_steps;
     float max_samples = SURFEL_MAX_SAMPLES;

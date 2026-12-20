@@ -74,7 +74,7 @@ GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
                   m_profile_buffer(VK_NULL_HANDLE),
                   m_profile_memory(VK_NULL_HANDLE), m_profile_mapped(NULL),
                   m_profile_ms(), m_profile_counters(), m_profile_samples(0),
-                  m_profile_failed(false)
+                  m_profile_failed(false), m_profile_experiment(0)
 {
     for (Buffer& b : m_buffers)
     {
@@ -354,6 +354,17 @@ bool GEVulkanSurfelGI::isFrameCache()
 }   // isFrameCache
 
 // ----------------------------------------------------------------------------
+const char* GEVulkanSurfelGI::getTraceExperimentName(unsigned experiment)
+{
+    static const char* names[GITE_COUNT] =
+    {
+        "none", "no textures", "no shadow rays", "no textures and no shadow "
+        "rays", "no shading"
+    };
+    return names[std::min(experiment, (unsigned)GITE_COUNT - 1)];
+}   // getTraceExperimentName
+
+// ----------------------------------------------------------------------------
 bool GEVulkanSurfelGI::isProfile()
 {
     return getGEConfig()->m_ray_tracing.m_gi_profile;
@@ -526,12 +537,14 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
         "GEVulkanSurfelGI gpu ms (mean of %u frames): clear %.3f update %.3f "
         "trace %.3f apply+gather+spawn %.3f total %.3f | free surfels %.0f "
         "of %u, traced young %.0f converged %.0f, misses %.0f (the last 3 "
-        "need the frame cache), frame cache %s", m_profile_samples,
+        "need the frame cache), frame cache %s, trace experiment %s",
+        m_profile_samples,
         m_profile_ms[0] / n, m_profile_ms[1] / n, m_profile_ms[2] / n,
         m_profile_ms[3] / n, total, m_profile_counters[PC_FREE] / n,
         m_surfel_count, m_profile_counters[PC_YOUNG] / n,
         m_profile_counters[PC_CONVERGED] / n,
-        m_profile_counters[PC_MISS] / n, isFrameCache() ? "on" : "off");
+        m_profile_counters[PC_MISS] / n, isFrameCache() ? "on" : "off",
+        getTraceExperimentName(m_profile_experiment));
     memset(m_profile_ms, 0, sizeof(m_profile_ms));
     memset(m_profile_counters, 0, sizeof(m_profile_counters));
     m_profile_samples = 0;
@@ -708,6 +721,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
 
     // Nothing is created or recorded while it's off
     const bool profile = isProfile() && createProfile();
+    const unsigned rt_experiment_now =
+        getGEConfig()->m_ray_tracing.m_gi_trace_experiment;
     const unsigned slot = (unsigned)m_vk->getCurrentBufferIdx();
     if (profile)
     {
@@ -717,11 +732,37 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     }
     else if (m_profile_samples != 0)
         resetProfile();
+    // The sums are the ones of one experiment
+    if (profile && m_profile_experiment != rt_experiment_now)
+    {
+        m_profile_experiment = rt_experiment_now;
+        resetProfile();
+    }
 
     SurfelPushConstants pc = {};
     pc.m_frame = ++m_frame;
-    if (getGEConfig()->m_ray_tracing.m_gi_spawn_bias)
+    const GERayTracingConfig& rt_config = getGEConfig()->m_ray_tracing;
+    if (rt_config.m_gi_spawn_bias)
         pc.m_options |= OPTION_SPAWN_BIAS;
+    // The hits of the trace pass without a part of their lighting, to see how
+    // much it costs
+    switch (rt_config.m_gi_trace_experiment)
+    {
+    case GITE_NO_TEXTURES:
+        pc.m_options |= OPTION_HIT_NO_TEXTURES;
+        break;
+    case GITE_NO_SHADOW:
+        pc.m_options |= OPTION_HIT_NO_SHADOW;
+        break;
+    case GITE_NO_TEXTURES_NO_SHADOW:
+        pc.m_options |= OPTION_HIT_NO_TEXTURES | OPTION_HIT_NO_SHADOW;
+        break;
+    case GITE_NO_SHADING:
+        pc.m_options |= OPTION_HIT_NO_SHADING;
+        break;
+    default:
+        break;
+    }
     // The time of the frame, at most a tenth of a second (a hitch, or the
     // first frame) so a long pause doesn't fill in everything at once
     const uint64_t now = getMonoTimeMs();

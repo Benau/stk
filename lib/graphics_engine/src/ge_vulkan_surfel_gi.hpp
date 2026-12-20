@@ -115,7 +115,12 @@ private:
     enum : uint32_t
     {
         // GERayTracingConfig::m_gi_spawn_bias
-        OPTION_SPAWN_BIAS = 1
+        OPTION_SPAWN_BIAS = 1,
+        // GERayTracingConfig::m_gi_trace_experiment, the hits of
+        // surfel_gi_trace.comp
+        OPTION_HIT_NO_TEXTURES = 2,
+        OPTION_HIT_NO_SHADOW = 4,
+        OPTION_HIT_NO_SHADING = 8
     };
 
     // Bits of m_cache of the push constants
@@ -291,6 +296,9 @@ private:
     unsigned m_profile_samples;
     // The pools or the buffer couldn't be created, it's not tried again
     bool m_profile_failed;
+    // GERayTracingConfig::m_gi_trace_experiment of the frames of the sums,
+    // they start again if it changes
+    unsigned m_profile_experiment;
     // ------------------------------------------------------------------------
     void createBuffers();
     // ------------------------------------------------------------------------
@@ -314,6 +322,9 @@ private:
     // ------------------------------------------------------------------------
     // Black, and sampled by the lighting pass after it
     void clearOutput(VkCommandBuffer cmd);
+    // ------------------------------------------------------------------------
+    // GEGITraceExperiment
+    static const char* getTraceExperimentName(unsigned experiment);
     // ------------------------------------------------------------------------
     // GERayTracingConfig::m_gi_profile
     static bool isProfile();

@@ -113,6 +113,7 @@ enum DebugMenuCommand
     DEBUG_GE_GI_VIEW,
     DEBUG_GE_GI_SPAWN_BIAS,
     DEBUG_GE_GI_AO_RADIUS,
+    DEBUG_GE_GI_TRACE_EXPERIMENT,
     DEBUG_GE_SR,
     DEBUG_GE_STOCHASTIC_REFLECTION,
     DEBUG_GE_DR,
@@ -500,6 +501,20 @@ bool handleContextMenuAction(s32 cmd_id)
         GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
         rt.m_gi_ao_radius = !rt.m_gi_ao_radius;
         Log::info("Debug", "GI AO radius %s", rt.m_gi_ao_radius ? "on" : "off");
+        break;
+    }
+#endif
+    case DEBUG_GE_GI_TRACE_EXPERIMENT:
+#ifndef SERVER_ONLY
+    {
+        // Skips a part of the lighting of the hits of the surfel rays, to see
+        // how much it costs in the log of the GI profile (the image is wrong)
+        GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
+        rt.m_gi_trace_experiment =
+            (rt.m_gi_trace_experiment + 1) % GE::GITE_COUNT;
+        Log::info("Debug", "GI trace experiment %u (0 is the normal image, "
+            "1 no textures, 2 no shadow rays, 3 both, 4 no shading)",
+            rt.m_gi_trace_experiment);
         break;
     }
 #endif
@@ -1495,6 +1510,8 @@ bool onEvent(const SEvent &event)
                 DEBUG_GE_GI_SPAWN_BIAS);
             sub->addItem(L"Toggle GE GI AO radius (follows surfel size)",
                 DEBUG_GE_GI_AO_RADIUS);
+            sub->addItem(L"Cycle GE GI trace experiment (profile only)",
+                DEBUG_GE_GI_TRACE_EXPERIMENT);
             sub->addItem(L"Toggle GE Solid Reflection", DEBUG_GE_SR);
             sub->addItem(L"Toggle GE stochastic reflection",
                 DEBUG_GE_STOCHASTIC_REFLECTION);

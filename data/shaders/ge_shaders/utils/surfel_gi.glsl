@@ -77,6 +77,11 @@ const uint SURFEL_CACHE_FRAME = 1u;
 // Bits of pc.m_options
 // A new surfel is moved along its normal by getSurfelSpawnBias()
 const uint SURFEL_OPTION_SPAWN_BIAS = 1u;
+// What the hits of surfel_gi_trace.comp don't have, to measure the cost of it
+// (GERayTracingConfig::m_gi_trace_experiment)
+const uint SURFEL_OPTION_HIT_NO_TEXTURES = 2u;
+const uint SURFEL_OPTION_HIT_NO_SHADOW = 4u;
+const uint SURFEL_OPTION_HIT_NO_SHADING = 8u;
 // The part of its radius, so it still covers the pixels of its surface (they
 // are in the plane of the surfel up to half of the radius)
 const float SURFEL_SPAWN_BIAS = 0.04;

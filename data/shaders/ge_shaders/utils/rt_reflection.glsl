@@ -155,12 +155,25 @@ void getHitMaterial(RTGeometry geometry, int base, vec2 uv, vec2 uv_two,
     }
 }
 
+#ifdef RT_HIT_EXPERIMENT
+// Skip a part of the lighting of a hit to measure what it costs (the image is
+// wrong), set by the shader (surfel_gi_trace.comp, see
+// GERayTracingConfig::m_gi_trace_experiment)
+bool g_hit_no_textures;
+bool g_hit_no_shadow;
+bool g_hit_no_shading;
+#endif
+
 // The lit (hdr) color of the closest hit, the values of the hit are
 // parameters because a ray query can't be one
 vec3 shadeHit(uint geometry_index, uint primitive, vec2 b, float hit_distance,
               mat3 world_to_object, mat3 object_to_world, vec3 ray_origin,
               vec3 ray_direction)
 {
+#ifdef RT_HIT_EXPERIMENT
+    if (g_hit_no_shading)
+        return vec3(0.3);
+#endif
     vec3 bary = vec3(1.0 - b.x - b.y, b.x, b.y);
 
     RTGeometry geometry = u_rt_geometries[geometry_index];
@@ -200,6 +213,14 @@ vec3 shadeHit(uint geometry_index, uint primitive, vec2 b, float hit_distance,
     int base = int(geometry.m_material_id) * TOTAL_MESH_TEXTURE_LAYER;
     vec3 diffuse_color;
     vec3 pbr;
+#ifdef RT_HIT_EXPERIMENT
+    if (g_hit_no_textures)
+    {
+        diffuse_color = vec3(0.5) * vertex_color.rgb;
+        pbr = vec3(0.0);
+    }
+    else
+#endif
     getHitMaterial(geometry, base, uv, uv_two, vertex_color, tangent, lod,
         distance(ray_origin + ray_direction * hit_distance,
         u_camera.m_inverse_view_matrix[3].xyz), diffuse_color, pbr, normal);
@@ -216,6 +237,13 @@ vec3 shadeHit(uint geometry_index, uint primitive, vec2 b, float hit_distance,
     const bool sun_shadow =
         ((u_shadow_type & GST_SUN) != 0 && u_shadow_size != 0) ||
         (u_rt_shadow_type & GST_SUN) != 0;
+#ifdef RT_HIT_EXPERIMENT
+    if (g_hit_no_shadow)
+    {
+        // No ray, the sun lights what faces it
+    }
+    else
+#endif
     if (sun_shadow && dot(normal, sun_direction) > 0.0)
     {
         float view_depth =
