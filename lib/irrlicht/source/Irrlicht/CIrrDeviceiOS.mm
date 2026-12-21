@@ -24,10 +24,21 @@ std::string irr::CIrrDeviceiOS::getSystemLanguageCode()
 }
 void irr::CIrrDeviceiOS::openURLiOS(const char* url)
 {
-    UIApplication* application = [UIApplication sharedApplication];
-    NSString* url_nsstring = [NSString stringWithCString:url encoding:NSUTF8StringEncoding];
-    NSURL* nsurl_val = [NSURL URLWithString:url_nsstring];
-    [application openURL:nsurl_val];
+    NSString* url_nsstring = [NSString stringWithUTF8String:url];
+    NSURL* nsurl_val = url_nsstring ?
+        [NSURL URLWithString:url_nsstring] : nil;
+    if (!nsurl_val)
+    {
+        NSLog(@"Invalid URL: %s", url);
+        return;
+    }
+    // The old openURL: always fails in apps built with the iOS 18 SDK or later
+    [[UIApplication sharedApplication] openURL:nsurl_val options:@{}
+        completionHandler:^(BOOL success)
+    {
+        if (!success)
+            NSLog(@"Failed to open URL: %@", nsurl_val);
+    }];
 }
 void irr::CIrrDeviceiOS::debugPrint(const char* line)
 {
