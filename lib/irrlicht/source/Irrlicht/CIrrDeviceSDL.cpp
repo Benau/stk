@@ -1023,6 +1023,13 @@ bool CIrrDeviceSDL::run()
 
 	} // end while
 
+#ifdef IOS_STK
+	// The safe area changes when the window is resized or rotated, see
+	// IrrDriver::handleWindowResize
+	if (Window)
+		init_objc(&Info, &TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
+#endif
+
 	return !Close;
 }
 

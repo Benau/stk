@@ -70,5 +70,7 @@ int main(int argc, char *argv[])
         encoding:NSUTF8StringEncoding];
     getConfigForDevice([model UTF8String]);
     detectRayQuery();
+    // Set before starting uikit
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     return SDL_UIKitRunApp(argc, argv, ios_main);
 }
