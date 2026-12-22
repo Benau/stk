@@ -98,7 +98,7 @@
 #ifndef SERVER_ONLY
 #include <SDL.h>
 #endif
-#if !defined(SERVER_ONLY) && defined(ANDROID)
+#if !defined(SERVER_ONLY) && (defined(ANDROID) || defined(IOS_STK))
 #if SDL_VERSION_ATLEAST(2, 0, 9)
 #define ENABLE_SCREEN_ORIENTATION_HANDLING 1
 #endif
@@ -943,6 +943,9 @@ begin:
     m_pointer_shown = true;
 #ifdef ENABLE_SCREEN_ORIENTATION_HANDLING
     m_screen_orientation = (int)SDL_GetDisplayOrientation(0);
+#endif
+#ifdef IOS_STK
+    m_screen_padding = getScreenPadding();
 #endif
     if (GUIEngine::isNoGraphics())
         return;
@@ -2190,6 +2193,16 @@ void IrrDriver::doScreenShot()
     image->drop();
 }   // doScreenShot
 
+#ifdef IOS_STK
+// --------------------------------------------------------------------------------------------
+/** Returns the padding of each side of the screen required by the safe area. */
+core::recti IrrDriver::getScreenPadding() const
+{
+    return core::recti(m_device->getLeftPadding(), m_device->getTopPadding(),
+        m_device->getRightPadding(), m_device->getBottomPadding());
+}   // getScreenPadding
+#endif
+
 // --------------------------------------------------------------------------------------------
 void IrrDriver::handleWindowResize()
 {
@@ -2209,16 +2222,26 @@ void IrrDriver::handleWindowResize()
     new_orientation = (int)SDL_GetDisplayOrientation(0);
     screen_orientation_changed = m_screen_orientation != new_orientation;
 #endif
+    bool screen_padding_changed = false;
+#ifdef IOS_STK
+    // The safe area can change later than the size or the orientation, for
+    // example when iPhone Duo is folded or the phone is rotated by 180 degrees
+    const core::recti new_padding = getScreenPadding();
+    screen_padding_changed = m_screen_padding != new_padding;
+#endif
     const core::dimension2du& new_size = m_video_driver->getCurrentRenderTargetSize();
     if (m_actual_screen_size != new_size ||
         current_screen_size != new_size ||
-        screen_orientation_changed)
+        screen_orientation_changed || screen_padding_changed)
     {
         // Don't update when minimized
         if (new_size.getArea() == 0)
             return;
 
         m_screen_orientation = new_orientation;
+#ifdef IOS_STK
+        m_screen_padding = new_padding;
+#endif
         m_actual_screen_size = new_size;
         UserConfigParams::m_width = m_actual_screen_size.Width;
         UserConfigParams::m_height = m_actual_screen_size.Height;
