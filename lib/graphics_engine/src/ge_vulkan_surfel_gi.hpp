@@ -262,8 +262,14 @@ private:
         PS_CLEAR,
         PS_UPDATE,
         PS_TRACE,
-        // The apply, the gather and the spawn of all the viewports
+        // The apply, the gather and the spawn of the first viewport which has
+        // pixels (without the frame cache the apply does all of them)
         PS_APPLY,
+        PS_GATHER,
+        PS_SPAWN,
+        // The other viewports (split screen), nothing for one player
+        PS_VIEWPORTS,
+        // The copy of the counts
         PS_END,
         PS_COUNT
     };

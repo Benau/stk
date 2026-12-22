@@ -531,16 +531,21 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
     if (++m_profile_samples < 120)
         return;
     const double n = (double)m_profile_samples;
-    const double total = (m_profile_ms[0] + m_profile_ms[1] +
-        m_profile_ms[2] + m_profile_ms[3]) / n;
+    // Without the copy of the counts, which is only for the profile
+    double total = 0.0;
+    for (unsigned i = 0; i < PS_END - 1; i++)
+        total += m_profile_ms[i];
+    total /= n;
     GE::logMessage(GLL_INFO,
         "GEVulkanSurfelGI gpu ms (mean of %u frames): clear %.3f update %.3f "
-        "trace %.3f apply+gather+spawn %.3f total %.3f | free surfels %.0f "
+        "trace %.3f apply %.3f gather %.3f spawn %.3f (the first viewport) "
+        "other viewports %.3f total %.3f | free surfels %.0f "
         "of %u, traced young %.0f converged %.0f, misses %.0f (the last 3 "
         "need the frame cache), frame cache %s, trace experiment %s",
         m_profile_samples,
         m_profile_ms[0] / n, m_profile_ms[1] / n, m_profile_ms[2] / n,
-        m_profile_ms[3] / n, total, m_profile_counters[PC_FREE] / n,
+        m_profile_ms[3] / n, m_profile_ms[4] / n, m_profile_ms[5] / n,
+        m_profile_ms[6] / n, total, m_profile_counters[PC_FREE] / n,
         m_surfel_count, m_profile_counters[PC_YOUNG] / n,
         m_profile_counters[PC_CONVERGED] / n,
         m_profile_counters[PC_MISS] / n, isFrameCache() ? "on" : "off",
@@ -918,6 +923,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
 
     // 4. Irradiance of the pixels and new surfels, per viewport
     const bool defer = (pc.m_cache & CACHE_DEFER) != 0;
+    // The first viewport with pixels has the stamps of its passes
+    bool stamp_viewport = profile;
     for (unsigned v = 0; v < viewport_count; v++)
     {
         const Viewport& vp = viewports[v];
@@ -937,8 +944,19 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
             m_pipelines[PI_APPLY]);
         vkCmdDispatch(cmd, tiles_x, tiles_y, 1);
+        if (stamp_viewport)
+            writeStamp(cmd, slot, PS_APPLY);
         if (!defer)
+        {
+            // The apply did all of it, the others take no time
+            if (stamp_viewport)
+            {
+                writeStamp(cmd, slot, PS_GATHER);
+                writeStamp(cmd, slot, PS_SPAWN);
+                stamp_viewport = false;
+            }
             continue;
+        }
         // The list of the misses is complete, and its size is the indirect
         // dispatch
         {
@@ -957,16 +975,30 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
             m_pipelines[PI_GATHER]);
         vkCmdDispatchIndirect(cmd, m_buffers[BI_MISS].m_buffer,
             sizeof(uint32_t));
+        if (stamp_viewport)
+            writeStamp(cmd, slot, PS_GATHER);
         computeToComputeBarrier(cmd, 0);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
             m_pipelines[PI_SPAWN]);
         vkCmdDispatch(cmd, groups64(tiles_x * tiles_y), 1, 1);
+        if (stamp_viewport)
+        {
+            writeStamp(cmd, slot, PS_SPAWN);
+            stamp_viewport = false;
+        }
         computeToComputeBarrier(cmd, 0);
     }
 
     if (profile)
     {
-        writeStamp(cmd, slot, PS_APPLY);
+        // Every viewport was empty, the stamps still have to be written
+        if (stamp_viewport)
+        {
+            writeStamp(cmd, slot, PS_APPLY);
+            writeStamp(cmd, slot, PS_GATHER);
+            writeStamp(cmd, slot, PS_SPAWN);
+        }
+        writeStamp(cmd, slot, PS_VIEWPORTS);
         // The counts of the last viewport, in the buffers until the next
         // frame clears them
         copyProfileCounters(cmd, slot);
