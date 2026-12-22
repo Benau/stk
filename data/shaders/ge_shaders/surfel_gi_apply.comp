@@ -22,6 +22,9 @@ shared uint s_spawn;
 // The pixels of the tile in the list of the misses, and the first of them
 shared uint s_miss_count;
 shared uint s_miss_first;
+// The counts of the tile for u_misses.m_stats
+shared uint s_stat_turn;
+shared uint s_stat_history;
 
 void main()
 {
@@ -29,6 +32,8 @@ void main()
     {
         s_spawn = 0xFFFFFFFFu;
         s_miss_count = 0u;
+        s_stat_turn = 0u;
+        s_stat_history = 0u;
     }
     barrier();
 
@@ -55,13 +60,27 @@ void main()
         }
         uint slot = 0u;
         if (miss)
+        {
             slot = atomicAdd(s_miss_count, 1u);
+            if ((pc.m_options & SURFEL_OPTION_STATS) != 0u)
+            {
+                if (isSurfelHistoryTurn(pixel))
+                    atomicAdd(s_stat_history, 1u);
+                else
+                    atomicAdd(s_stat_turn, 1u);
+            }
+        }
         barrier();
         if (gl_LocalInvocationIndex == 0u && s_miss_count != 0u)
         {
             s_miss_first = atomicAdd(u_misses.m_count, s_miss_count);
             atomicMax(u_misses.m_dispatch[0],
                 (s_miss_first + s_miss_count + 63u) / 64u);
+            if ((pc.m_options & SURFEL_OPTION_STATS) != 0u)
+            {
+                atomicAdd(u_misses.m_stats[0], s_stat_turn);
+                atomicAdd(u_misses.m_stats[1], s_stat_history);
+            }
         }
         barrier();
         if (miss)

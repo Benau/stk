@@ -194,6 +194,12 @@ struct GERayTracingConfig
     // the hits of the rays, so the image is wrong while it's not
     // GITE_NONE. It can be changed at any time
     unsigned m_gi_trace_experiment;
+    // With the frame cache, a tile of the pixels looks for its surfels again
+    // in one of this number of frames (1 to 255), 8 is the default of
+    // SURFEL_HISTORY_PERIOD: a larger one gathers less pixels, and the
+    // surfels which only the cached pixels use live a longer time without
+    // being seen. It can be changed at any time
+    unsigned m_gi_history_period;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -212,6 +218,7 @@ struct GERayTracingConfig
         m_gi_spawn_bias = false;
         m_gi_ao_radius = false;
         m_gi_trace_experiment = 0;
+        m_gi_history_period = 8;
     }
 };
 enum GEShadowType : unsigned

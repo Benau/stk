@@ -114,6 +114,7 @@ enum DebugMenuCommand
     DEBUG_GE_GI_SPAWN_BIAS,
     DEBUG_GE_GI_AO_RADIUS,
     DEBUG_GE_GI_TRACE_EXPERIMENT,
+    DEBUG_GE_GI_HISTORY_PERIOD,
     DEBUG_GE_SR,
     DEBUG_GE_STOCHASTIC_REFLECTION,
     DEBUG_GE_DR,
@@ -515,6 +516,18 @@ bool handleContextMenuAction(s32 cmd_id)
         Log::info("Debug", "GI trace experiment %u (0 is the normal image, "
             "1 no textures, 2 no shadow rays, 3 both, 4 no shading)",
             rt.m_gi_trace_experiment);
+        break;
+    }
+#endif
+    case DEBUG_GE_GI_HISTORY_PERIOD:
+#ifndef SERVER_ONLY
+    {
+        // A tile looks for its surfels again in one of this number of frames
+        // (with the frame cache), 8 -> 16 -> 32 -> 8
+        GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
+        rt.m_gi_history_period =
+            rt.m_gi_history_period >= 32 ? 8 : rt.m_gi_history_period * 2;
+        Log::info("Debug", "GI history period %u", rt.m_gi_history_period);
         break;
     }
 #endif
@@ -1512,6 +1525,8 @@ bool onEvent(const SEvent &event)
                 DEBUG_GE_GI_AO_RADIUS);
             sub->addItem(L"Cycle GE GI trace experiment (profile only)",
                 DEBUG_GE_GI_TRACE_EXPERIMENT);
+            sub->addItem(L"Cycle GE GI history period (8, 16, 32)",
+                DEBUG_GE_GI_HISTORY_PERIOD);
             sub->addItem(L"Toggle GE Solid Reflection", DEBUG_GE_SR);
             sub->addItem(L"Toggle GE stochastic reflection",
                 DEBUG_GE_STOCHASTIC_REFLECTION);

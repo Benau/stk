@@ -82,6 +82,8 @@ const uint SURFEL_OPTION_SPAWN_BIAS = 1u;
 const uint SURFEL_OPTION_HIT_NO_TEXTURES = 2u;
 const uint SURFEL_OPTION_HIT_NO_SHADOW = 4u;
 const uint SURFEL_OPTION_HIT_NO_SHADING = 8u;
+// The reasons of the misses are counted in u_misses.m_stats (the profile)
+const uint SURFEL_OPTION_STATS = 16u;
 // The part of its radius, so it still covers the pixels of its surface (they
 // are in the plane of the surfel up to half of the radius)
 const float SURFEL_SPAWN_BIAS = 0.04;
@@ -225,6 +227,13 @@ uint getSurfelTraceThreads(uint list)
 // alive (8 frames are less than SURFEL_MIN_LIFE above 16 FPS), and it follows
 // their radius, which changes with the distance to the camera
 const uint SURFEL_HISTORY_PERIOD = 8u;
+// The period of the tiles of the config (bits 16 to 23 of pc.m_options), 0 is
+// SURFEL_HISTORY_PERIOD
+uint getSurfelHistoryPeriod()
+{
+    uint period = (pc.m_options >> 16u) & 255u;
+    return period == 0u ? SURFEL_HISTORY_PERIOD : period;
+}
 // Milliseconds a surfel which no pixel uses is kept, when the pool has enough
 // free surfels (a quarter of the pool, SURFEL_LOW_POOL_PER_CAMERA per camera)
 const uint SURFEL_MAX_LIFE = 5000u;

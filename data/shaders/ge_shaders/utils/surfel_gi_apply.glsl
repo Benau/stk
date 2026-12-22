@@ -62,6 +62,11 @@ layout(std430, set = 2, binding = 9) buffer SurfelMissList
     uint m_count;
     // The indirect dispatch (x, y, z groups)
     uint m_dispatch[3];
+    // Why they are there, when SURFEL_OPTION_STATS: the pixels of the tiles
+    // which look for their surfels again on purpose, the pixels which the
+    // history failed, the gathered pixels which can't be cached and the ones
+    // which the surfels don't cover (the last 2 by surfel_gi_gather.comp)
+    uint m_stats[4];
     uint m_pixels[];
 } u_misses;
 
@@ -386,7 +391,8 @@ bool getSurfelHistory(SurfelPixel p, out vec3 irradiance)
 bool isSurfelHistoryTurn(ivec2 pixel)
 {
     uvec2 tile = uvec2(pixel - pc.m_rect.xy) / 8u;
-    return (tile.x + tile.y * 3u + pc.m_frame) % SURFEL_HISTORY_PERIOD != 0u;
+    return (tile.x + tile.y * 3u + pc.m_frame) % getSurfelHistoryPeriod() !=
+        0u;
 }   // isSurfelHistoryTurn
 
 // ----------------------------------------------------------------------------

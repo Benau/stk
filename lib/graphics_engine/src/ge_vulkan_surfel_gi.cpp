@@ -74,7 +74,8 @@ GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
                   m_profile_buffer(VK_NULL_HANDLE),
                   m_profile_memory(VK_NULL_HANDLE), m_profile_mapped(NULL),
                   m_profile_ms(), m_profile_counters(), m_profile_samples(0),
-                  m_profile_failed(false), m_profile_experiment(0)
+                  m_profile_failed(false), m_profile_experiment(0),
+                  m_profile_period(0)
 {
     for (Buffer& b : m_buffers)
     {
@@ -187,7 +188,7 @@ void GEVulkanSurfelGI::createBuffers()
         sizeof(uint32_t) * CELL_COUNT * CELL_CAPACITY,
         sizeof(uint32_t) * CELL_COUNT,
         sizeof(GEVulkanPrevCamera) * MAX_CAMERAS,
-        sizeof(uint32_t) * (4 + m_size.Width * m_size.Height),
+        sizeof(uint32_t) * (8 + m_size.Width * m_size.Height),
         sizeof(uint32_t) * ((m_size.Width + 7) / 8) * ((m_size.Height + 7) / 8),
         sizeof(uint32_t) * (4 * TRACE_LIST_COUNT +
             TRACE_LIST_COUNT * MAX_SURFELS)
@@ -488,6 +489,12 @@ void GEVulkanSurfelGI::copyProfileCounters(VkCommandBuffer cmd, unsigned slot)
     copy.dstOffset = dst + sizeof(uint32_t) * PC_MISS;
     vkCmdCopyBuffer(cmd, m_buffers[BI_MISS].m_buffer, m_profile_buffer, 1,
         &copy);
+    // SurfelMissList::m_stats, after the count and the dispatch
+    copy.size = sizeof(uint32_t) * 4;
+    copy.srcOffset = sizeof(uint32_t) * 4;
+    copy.dstOffset = dst + sizeof(uint32_t) * PC_MISS_TURN;
+    vkCmdCopyBuffer(cmd, m_buffers[BI_MISS].m_buffer, m_profile_buffer, 1,
+        &copy);
     // Read by the host after the last stamp is available
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -540,16 +547,21 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
         "GEVulkanSurfelGI gpu ms (mean of %u frames): clear %.3f update %.3f "
         "trace %.3f apply %.3f gather %.3f spawn %.3f (the first viewport) "
         "other viewports %.3f total %.3f | free surfels %.0f "
-        "of %u, traced young %.0f converged %.0f, misses %.0f (the last 3 "
-        "need the frame cache), frame cache %s, trace experiment %s",
+        "of %u, traced young %.0f converged %.0f, misses %.0f (turn %.0f "
+        "history %.0f), not cacheable %.0f (no coverage %.0f) (these need the "
+        "frame cache), frame cache %s, history period %u, trace experiment "
+        "%s",
         m_profile_samples,
         m_profile_ms[0] / n, m_profile_ms[1] / n, m_profile_ms[2] / n,
         m_profile_ms[3] / n, m_profile_ms[4] / n, m_profile_ms[5] / n,
         m_profile_ms[6] / n, total, m_profile_counters[PC_FREE] / n,
         m_surfel_count, m_profile_counters[PC_YOUNG] / n,
         m_profile_counters[PC_CONVERGED] / n,
-        m_profile_counters[PC_MISS] / n, isFrameCache() ? "on" : "off",
-        getTraceExperimentName(m_profile_experiment));
+        m_profile_counters[PC_MISS] / n, m_profile_counters[PC_MISS_TURN] / n,
+        m_profile_counters[PC_MISS_HISTORY] / n,
+        m_profile_counters[PC_NOT_CACHEABLE] / n,
+        m_profile_counters[PC_NO_COVERAGE] / n, isFrameCache() ? "on" : "off",
+        m_profile_period, getTraceExperimentName(m_profile_experiment));
     memset(m_profile_ms, 0, sizeof(m_profile_ms));
     memset(m_profile_counters, 0, sizeof(m_profile_counters));
     m_profile_samples = 0;
@@ -648,6 +660,9 @@ void GEVulkanSurfelGI::clearMissList(VkCommandBuffer cmd)
         2 * sizeof(uint32_t), 0);
     vkCmdFillBuffer(cmd, m_buffers[BI_MISS].m_buffer, 2 * sizeof(uint32_t),
         2 * sizeof(uint32_t), 1);
+    // The counts of the reasons (m_stats)
+    vkCmdFillBuffer(cmd, m_buffers[BI_MISS].m_buffer, 4 * sizeof(uint32_t),
+        4 * sizeof(uint32_t), 0);
     vkCmdFillBuffer(cmd, m_buffers[BI_TILE_SPAWN].m_buffer, 0, VK_WHOLE_SIZE,
         0xFFFFFFFF);
     VkMemoryBarrier barrier = {};
@@ -738,9 +753,13 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     else if (m_profile_samples != 0)
         resetProfile();
     // The sums are the ones of one experiment
-    if (profile && m_profile_experiment != rt_experiment_now)
+    const unsigned rt_period_now =
+        getGEConfig()->m_ray_tracing.m_gi_history_period;
+    if (profile && (m_profile_experiment != rt_experiment_now ||
+        m_profile_period != rt_period_now))
     {
         m_profile_experiment = rt_experiment_now;
+        m_profile_period = rt_period_now;
         resetProfile();
     }
 
@@ -749,6 +768,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     const GERayTracingConfig& rt_config = getGEConfig()->m_ray_tracing;
     if (rt_config.m_gi_spawn_bias)
         pc.m_options |= OPTION_SPAWN_BIAS;
+    if (isProfile())
+        pc.m_options |= OPTION_STATS;
     // The hits of the trace pass without a part of their lighting, to see how
     // much it costs
     switch (rt_config.m_gi_trace_experiment)
@@ -768,6 +789,8 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     default:
         break;
     }
+    // The history period of the tiles (0 is the default of the shader)
+    pc.m_options |= (std::min(rt_config.m_gi_history_period, 255u)) << 16;
     // The time of the frame, at most a tenth of a second (a hitch, or the
     // first frame) so a long pause doesn't fill in everything at once
     const uint64_t now = getMonoTimeMs();

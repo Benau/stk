@@ -120,7 +120,11 @@ private:
         // surfel_gi_trace.comp
         OPTION_HIT_NO_TEXTURES = 2,
         OPTION_HIT_NO_SHADOW = 4,
-        OPTION_HIT_NO_SHADING = 8
+        OPTION_HIT_NO_SHADING = 8,
+        // The counts of the reasons of the misses are added to the list
+        // (the profile)
+        OPTION_STATS = 16
+        // Bits 16 to 23 are GERayTracingConfig::m_gi_history_period
     };
 
     // Bits of m_cache of the push constants
@@ -284,6 +288,14 @@ private:
         PC_CONVERGED,
         // Pixels which the history of the last viewport couldn't reuse
         PC_MISS,
+        // Of them: the tiles which look for their surfels again on purpose,
+        // and the others which the history failed
+        PC_MISS_TURN,
+        PC_MISS_HISTORY,
+        // Of the gathered pixels: the ones which can't be cached, and of them
+        // the ones which the surfels don't cover (they look at the nearby ones)
+        PC_NOT_CACHEABLE,
+        PC_NO_COVERAGE,
         PC_COUNT
     };
 
@@ -305,6 +317,8 @@ private:
     // GERayTracingConfig::m_gi_trace_experiment of the frames of the sums,
     // they start again if it changes
     unsigned m_profile_experiment;
+    // The same for GERayTracingConfig::m_gi_history_period
+    unsigned m_profile_period;
     // ------------------------------------------------------------------------
     void createBuffers();
     // ------------------------------------------------------------------------
