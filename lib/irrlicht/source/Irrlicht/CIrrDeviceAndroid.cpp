@@ -19,6 +19,8 @@ using namespace irr;
 // Call when android keyboard is opened or close, and save its height for
 // moving screen
 std::atomic<int> g_disable_padding(0);
+// Set by the UI thread when the display cutout of the java activity changed
+std::atomic<bool> g_display_cutout_changed(false);
 extern "C" int Android_getKeyboardHeight()
 {
     JNIEnv* env = NULL;
@@ -110,6 +112,17 @@ extern "C" JNIEXPORT void JNICALL handlePadding(JNIEnv* env, jclass cls, jboolea
     g_disable_padding.store((int)val);
 }
 
+extern "C" JNIEXPORT void JNICALL handleDisplayCutout(JNIEnv* env, jclass cls)
+{
+    g_display_cutout_changed.store(true);
+}
+
+// Returns true once after each change
+extern "C" bool Android_displayCutoutChanged()
+{
+    return g_display_cutout_changed.exchange(false);
+}
+
 // Get the multi-window state when the window is created, any change after that
 // is told by handlePadding
 extern "C" void Android_initDisablePadding()
@@ -143,8 +156,7 @@ exit:
 }
 
 extern "C" void Android_initDisplayCutout(float* top, float* bottom,
-                                          float* left, float* right,
-                                          int* initial_orientation)
+                                          float* left, float* right)
 {
     JNIEnv* env = NULL;
     jobject activity = NULL;
@@ -153,7 +165,6 @@ extern "C" void Android_initDisplayCutout(float* top, float* bottom,
     jmethodID bottom_method = NULL;
     jmethodID left_method = NULL;
     jmethodID right_method = NULL;
-    jmethodID initial_orientation_method = NULL;
 
     env = (JNIEnv*)SDL_AndroidGetJNIEnv();
     if (!env)
@@ -187,10 +198,6 @@ extern "C" void Android_initDisplayCutout(float* top, float* bottom,
         goto exit;
     *right = env->CallFloatMethod(activity, right_method);
 
-    initial_orientation_method = env->GetMethodID(class_native_activity, "getInitialOrientation", "()I");
-    if (initial_orientation_method == NULL)
-        goto exit;
-    *initial_orientation = env->CallIntMethod(activity, initial_orientation_method);
 exit:
     if (!env)
         return;
