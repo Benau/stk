@@ -70,5 +70,8 @@ int main(int argc, char *argv[])
         encoding:NSUTF8StringEncoding];
     getConfigForDevice([model UTF8String]);
     detectRayQuery();
+    // Info.plist lists portrait only to avoid being letterboxed in iPhone Duo,
+    // this needs to be set before the app is launched
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     return SDL_UIKitRunApp(argc, argv, ios_main);
 }

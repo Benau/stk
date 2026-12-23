@@ -146,6 +146,11 @@ public:
 
 private:
     int                   m_screen_orientation;
+#ifdef IOS_STK
+    /** Safe area padding (left, top, right, bottom) of the current layout. */
+    core::recti           m_screen_padding;
+    core::recti           getScreenPadding() const;
+#endif
     std::vector<VideoMode> m_modes;
 
     void                  setupViewports();

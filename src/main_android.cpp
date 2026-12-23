@@ -345,6 +345,14 @@ void getConfigForDevice(const char* dev)
                 UserConfigParams::m_dynamic_lights = true;
                 UserConfigParams::m_high_definition_textures = 1;
             }
+            if (versions[0] == 19 && versions[1] == 4) // iPhone Duo
+            {
+                // Between iPhone and iPad, because the same values are used
+                // for the outer and inner display
+                UserConfigParams::m_multitouch_scale.setDefaultValue(1.1f);
+                UserConfigParams::m_multitouch_sensitivity_x.setDefaultValue(0.15f);
+                UserConfigParams::m_font_size = 4.0f;
+            }
             if (versions[0] < 7 || // iPhone 5s
                 (versions[0] == 7 && versions[1] == 2) || // iPhone 6
                 (versions[0] == 8 && versions[1] == 1) || // iPhone 6S
