@@ -84,6 +84,9 @@ const uint SURFEL_OPTION_HIT_NO_SHADOW = 4u;
 const uint SURFEL_OPTION_HIT_NO_SHADING = 8u;
 // The reasons of the misses are counted in u_misses.m_stats (the profile)
 const uint SURFEL_OPTION_STATS = 16u;
+// Bits 16 to 23 are the history period, this is the next one
+// GERayTracingConfig::m_gi_skip_nearby
+const uint SURFEL_OPTION_SKIP_NEARBY = 1u << 24u;
 // The part of its radius, so it still covers the pixels of its surface (they
 // are in the plane of the surfel up to half of the radius)
 const float SURFEL_SPAWN_BIAS = 0.04;

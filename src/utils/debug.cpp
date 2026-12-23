@@ -115,6 +115,7 @@ enum DebugMenuCommand
     DEBUG_GE_GI_AO_RADIUS,
     DEBUG_GE_GI_TRACE_EXPERIMENT,
     DEBUG_GE_GI_HISTORY_PERIOD,
+    DEBUG_GE_GI_SKIP_NEARBY,
     DEBUG_GE_SR,
     DEBUG_GE_STOCHASTIC_REFLECTION,
     DEBUG_GE_DR,
@@ -528,6 +529,18 @@ bool handleContextMenuAction(s32 cmd_id)
         rt.m_gi_history_period =
             rt.m_gi_history_period >= 32 ? 8 : rt.m_gi_history_period * 2;
         Log::info("Debug", "GI history period %u", rt.m_gi_history_period);
+        break;
+    }
+#endif
+    case DEBUG_GE_GI_SKIP_NEARBY:
+#ifndef SERVER_ONLY
+    {
+        // The pixels which the surfels don't cover don't look at the cells
+        // around them, to see how much it costs in the log of the GI profile
+        GE::GERayTracingConfig& rt = GE::getGEConfig()->m_ray_tracing;
+        rt.m_gi_skip_nearby = !rt.m_gi_skip_nearby;
+        Log::info("Debug", "GI skip nearby %s",
+            rt.m_gi_skip_nearby ? "on" : "off");
         break;
     }
 #endif
@@ -1527,6 +1540,8 @@ bool onEvent(const SEvent &event)
                 DEBUG_GE_GI_TRACE_EXPERIMENT);
             sub->addItem(L"Cycle GE GI history period (8, 16, 32)",
                 DEBUG_GE_GI_HISTORY_PERIOD);
+            sub->addItem(L"Toggle GE GI skip nearby (profile experiment)",
+                DEBUG_GE_GI_SKIP_NEARBY);
             sub->addItem(L"Toggle GE Solid Reflection", DEBUG_GE_SR);
             sub->addItem(L"Toggle GE stochastic reflection",
                 DEBUG_GE_STOCHASTIC_REFLECTION);

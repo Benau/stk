@@ -123,8 +123,10 @@ private:
         OPTION_HIT_NO_SHADING = 8,
         // The counts of the reasons of the misses are added to the list
         // (the profile)
-        OPTION_STATS = 16
+        OPTION_STATS = 16,
         // Bits 16 to 23 are GERayTracingConfig::m_gi_history_period
+        // GERayTracingConfig::m_gi_skip_nearby
+        OPTION_SKIP_NEARBY = 1 << 24
     };
 
     // Bits of m_cache of the push constants
@@ -327,6 +329,11 @@ private:
     unsigned m_profile_experiment;
     // The same for GERayTracingConfig::m_gi_history_period
     unsigned m_profile_period;
+    // And GERayTracingConfig::m_gi_skip_nearby
+    bool m_profile_skip_nearby;
+    // The list of the misses was cleared by a frame (its counts are not
+    // random before)
+    bool m_miss_list_cleared;
     // ------------------------------------------------------------------------
     void createBuffers();
     // ------------------------------------------------------------------------

@@ -200,6 +200,12 @@ struct GERayTracingConfig
     // surfels which only the cached pixels use live a longer time without
     // being seen. It can be changed at any time
     unsigned m_gi_history_period;
+    // An experiment to measure the gather of the surfel GI with m_gi_profile:
+    // the pixels which the surfels don't cover don't look at the surfels of the
+    // cells around them (getNearbyIrradiance), so they only have the
+    // environment, the image is a bit different. It can be changed at any
+    // time
+    bool m_gi_skip_nearby;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -219,6 +225,7 @@ struct GERayTracingConfig
         m_gi_ao_radius = false;
         m_gi_trace_experiment = 0;
         m_gi_history_period = 8;
+        m_gi_skip_nearby = false;
     }
 };
 enum GEShadowType : unsigned

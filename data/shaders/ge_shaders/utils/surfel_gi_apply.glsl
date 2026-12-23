@@ -328,7 +328,7 @@ vec4 resolveSurfelPixel(SurfelPixel p, SurfelGather g, out bool cacheable)
             clamp(g.m_weight_sum * 2.0, 0.0, 1.0));
     }
     cacheable = gi.a >= 1.0 && g.m_min_samples >= SURFEL_CACHE_MIN_SAMPLES;
-    if (gi.a < 1.0)
+    if (gi.a < 1.0 && (pc.m_options & SURFEL_OPTION_SKIP_NEARBY) == 0u)
     {
         vec4 nearby = getNearbyIrradiance(p);
         // The surfels on the surface first
