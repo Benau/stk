@@ -296,6 +296,14 @@ private:
         // the ones which the surfels don't cover (they look at the nearby ones)
         PC_NOT_CACHEABLE,
         PC_NO_COVERAGE,
+        // Of the ones without coverage: too far for a surfel, and in a full
+        // cell
+        PC_NO_COVERAGE_FAR,
+        PC_NO_COVERAGE_FULL,
+        // The tries to spawn a surfel of the last viewport, and the ones
+        // which were not a static surface (they can't have one)
+        PC_SPAWN_NOT_STATIC,
+        PC_SPAWN_TRIES,
         PC_COUNT
     };
 

@@ -27,7 +27,13 @@ void main()
         atomicAdd(u_misses.m_stats[2], 1u);
         // The coverage of resolveSurfelPixel is below 1: the nearby surfels
         if (g.m_weight_sum < 0.5)
+        {
             atomicAdd(u_misses.m_stats[3], 1u);
+            if (p.m_camera_distance >= SURFEL_MAX_DISTANCE)
+                atomicAdd(u_misses.m_stats[4], 1u);
+            else if (g.m_cell_full)
+                atomicAdd(u_misses.m_stats[5], 1u);
+        }
     }
     uint key = getSurfelSpawnKey(pixel, p, g);
     if (key != 0xFFFFFFFFu)

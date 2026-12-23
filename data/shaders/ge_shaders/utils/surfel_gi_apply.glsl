@@ -66,7 +66,11 @@ layout(std430, set = 2, binding = 9) buffer SurfelMissList
     // which look for their surfels again on purpose, the pixels which the
     // history failed, the gathered pixels which can't be cached and the ones
     // which the surfels don't cover (the last 2 by surfel_gi_gather.comp)
-    uint m_stats[4];
+    // and why the pixels which the surfels don't cover are not (the pixels at
+    // SURFEL_MAX_DISTANCE or more, the pixels of a full cell), and the tries to
+    // spawn a surfel with the ones which are not a static surface (the grass,
+    // a kart...)
+    uint m_stats[8];
     uint m_pixels[];
 } u_misses;
 
@@ -540,9 +544,16 @@ void spawnSurfel(SurfelPixel p, SurfelGather g)
         return;
     vec3 position;
     vec3 normal;
+    const bool stats = (pc.m_options & SURFEL_OPTION_STATS) != 0u;
+    if (stats)
+        atomicAdd(u_misses.m_stats[7], 1u);
     if (!isStaticSurface(u_camera.m_inverse_view_matrix[3].xyz,
         p.m_position, position, normal))
+    {
+        if (stats)
+            atomicAdd(u_misses.m_stats[6], 1u);
         return;
+    }
     float camera_distance = getSurfelCameraDistance(position);
     // The position, the cell and the radius are the ones of the moved surfel,
     // like the ones which the update pass computes for it

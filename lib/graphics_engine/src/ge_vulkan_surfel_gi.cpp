@@ -188,7 +188,7 @@ void GEVulkanSurfelGI::createBuffers()
         sizeof(uint32_t) * CELL_COUNT * CELL_CAPACITY,
         sizeof(uint32_t) * CELL_COUNT,
         sizeof(GEVulkanPrevCamera) * MAX_CAMERAS,
-        sizeof(uint32_t) * (8 + m_size.Width * m_size.Height),
+        sizeof(uint32_t) * (12 + m_size.Width * m_size.Height),
         sizeof(uint32_t) * ((m_size.Width + 7) / 8) * ((m_size.Height + 7) / 8),
         sizeof(uint32_t) * (4 * TRACE_LIST_COUNT +
             TRACE_LIST_COUNT * MAX_SURFELS)
@@ -490,7 +490,7 @@ void GEVulkanSurfelGI::copyProfileCounters(VkCommandBuffer cmd, unsigned slot)
     vkCmdCopyBuffer(cmd, m_buffers[BI_MISS].m_buffer, m_profile_buffer, 1,
         &copy);
     // SurfelMissList::m_stats, after the count and the dispatch
-    copy.size = sizeof(uint32_t) * 4;
+    copy.size = sizeof(uint32_t) * 8;
     copy.srcOffset = sizeof(uint32_t) * 4;
     copy.dstOffset = dst + sizeof(uint32_t) * PC_MISS_TURN;
     vkCmdCopyBuffer(cmd, m_buffers[BI_MISS].m_buffer, m_profile_buffer, 1,
@@ -548,7 +548,8 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
         "trace %.3f apply %.3f gather %.3f spawn %.3f (the first viewport) "
         "other viewports %.3f total %.3f | free surfels %.0f "
         "of %u, traced young %.0f converged %.0f, misses %.0f (turn %.0f "
-        "history %.0f), not cacheable %.0f (no coverage %.0f) (these need the "
+        "history %.0f), not cacheable %.0f (no coverage %.0f: too far %.0f, "
+        "full cell %.0f), spawn tries %.0f (not static %.0f) (these need the "
         "frame cache), frame cache %s, history period %u, trace experiment "
         "%s",
         m_profile_samples,
@@ -560,7 +561,12 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
         m_profile_counters[PC_MISS] / n, m_profile_counters[PC_MISS_TURN] / n,
         m_profile_counters[PC_MISS_HISTORY] / n,
         m_profile_counters[PC_NOT_CACHEABLE] / n,
-        m_profile_counters[PC_NO_COVERAGE] / n, isFrameCache() ? "on" : "off",
+        m_profile_counters[PC_NO_COVERAGE] / n,
+        m_profile_counters[PC_NO_COVERAGE_FAR] / n,
+        m_profile_counters[PC_NO_COVERAGE_FULL] / n,
+        m_profile_counters[PC_SPAWN_TRIES] / n,
+        m_profile_counters[PC_SPAWN_NOT_STATIC] / n,
+        isFrameCache() ? "on" : "off",
         m_profile_period, getTraceExperimentName(m_profile_experiment));
     memset(m_profile_ms, 0, sizeof(m_profile_ms));
     memset(m_profile_counters, 0, sizeof(m_profile_counters));
@@ -662,7 +668,7 @@ void GEVulkanSurfelGI::clearMissList(VkCommandBuffer cmd)
         2 * sizeof(uint32_t), 1);
     // The counts of the reasons (m_stats)
     vkCmdFillBuffer(cmd, m_buffers[BI_MISS].m_buffer, 4 * sizeof(uint32_t),
-        4 * sizeof(uint32_t), 0);
+        8 * sizeof(uint32_t), 0);
     vkCmdFillBuffer(cmd, m_buffers[BI_TILE_SPAWN].m_buffer, 0, VK_WHOLE_SIZE,
         0xFFFFFFFF);
     VkMemoryBarrier barrier = {};
