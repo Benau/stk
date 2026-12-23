@@ -316,7 +316,9 @@ void STKConfig::getAllData(const XMLNode * root)
     if (const XMLNode *node = root->getNode("AddonServer"))
     {
         node->get("url", &m_server_addons);
+#ifndef IOS_STK
         node->get("allow-news-redirects", &m_allow_news_redirects);
+#endif
     }
 
     if(const XMLNode *gp_node = root->getNode("grand-prix"))

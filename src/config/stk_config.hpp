@@ -259,8 +259,10 @@ public:
     /** URL for the server used for hardware reporting statistics */
     std::string m_server_hardware_report;
 
+#ifndef IOS_STK
     /** If true we allow all the server urls to be redirected by the news.xml. */
     bool m_allow_news_redirects = true;
+#endif
 
     /** List of network capabilities to handle different servers with same
      *  version. */

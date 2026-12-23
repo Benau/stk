@@ -226,6 +226,7 @@ void NewsManager::downloadNews()
  */
 void NewsManager::checkRedirect(const XMLNode *xml)
 {
+#ifndef IOS_STK
     if (stk_config->m_allow_news_redirects)
     {
         // NOTE: Before 0.10 there were just two redirect attributes
@@ -265,6 +266,7 @@ void NewsManager::checkRedirect(const XMLNode *xml)
             stk_config->m_server_hardware_report = new_hardware_report_server;
         }
     }
+#endif
 
     // Update menu/game polling interval
     float polling;
