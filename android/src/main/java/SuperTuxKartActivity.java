@@ -611,6 +611,15 @@ public class SuperTuxKartActivity extends SDLActivity
             handlePadding(isInMultiWindowMode);
     }
     // ------------------------------------------------------------------------
+    /* Called by STK in JNI when it creates the window, because
+     * onMultiWindowModeChanged is only called for a later change, and not when
+     * STK is started in split screen already. */
+    public boolean isPaddingDisabled()
+    {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            isInMultiWindowMode();
+    }
+    // ------------------------------------------------------------------------
     public int getKeyboardHeight()          { return m_keyboard_height.get(); }
     // ------------------------------------------------------------------------
     public int getMovedHeight()                { return m_moved_height.get(); }
