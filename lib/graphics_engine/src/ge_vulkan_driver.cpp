@@ -2261,6 +2261,34 @@ bool GEVulkanDriver::endScene()
         return false;
     }
 
+#ifdef ANDROID
+    // The size of the surface can still be the old one when OnResize creates
+    // the swapchain, it is updated later when a frame is presented. Android
+    // only returns SUBOPTIMAL for a different rotation, not for a different
+    // size, and stretches the image to the window instead. So as long as the
+    // size of the last OnResize is different, ask the surface again. It can
+    // also differ from the surface all the time, so only the size of the
+    // surface decides.
+    if (m_params.WindowSize != ScreenSize)
+    {
+        VkSurfaceCapabilitiesKHR surface_capabilities = {};
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physical_device,
+            m_vk->surface, &surface_capabilities) == VK_SUCCESS)
+        {
+            const VkExtent2D& extent = surface_capabilities.currentExtent;
+            if (extent.width != 0 && extent.height != 0 &&
+                extent.width != std::numeric_limits<uint32_t>::max() &&
+                extent.height != std::numeric_limits<uint32_t>::max() &&
+                (extent.width != ScreenSize.Width ||
+                extent.height != ScreenSize.Height))
+            {
+                recreate_swap_chain(false/*handle_surface*/);
+                return false;
+            }
+        }
+    }
+#endif
+
     return end_scene_result && result == VK_SUCCESS;
 }   // endScene
 
