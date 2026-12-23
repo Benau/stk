@@ -110,6 +110,38 @@ extern "C" JNIEXPORT void JNICALL handlePadding(JNIEnv* env, jclass cls, jboolea
     g_disable_padding.store((int)val);
 }
 
+// Get the multi-window state when the window is created, any change after that
+// is told by handlePadding
+extern "C" void Android_initDisablePadding()
+{
+    JNIEnv* env = NULL;
+    jobject activity = NULL;
+    jclass class_native_activity = NULL;
+    jmethodID method = NULL;
+
+    env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+    if (!env)
+        goto exit;
+
+    activity = (jobject)SDL_AndroidGetActivity();
+    if (!activity)
+        goto exit;
+
+    class_native_activity = env->GetObjectClass(activity);
+    if (class_native_activity == NULL)
+        goto exit;
+
+    method = env->GetMethodID(class_native_activity, "isPaddingDisabled", "()Z");
+    if (method == NULL)
+        goto exit;
+    g_disable_padding.store((int)env->CallBooleanMethod(activity, method));
+exit:
+    if (!env)
+        return;
+    env->DeleteLocalRef(class_native_activity);
+    env->DeleteLocalRef(activity);
+}
+
 extern "C" void Android_initDisplayCutout(float* top, float* bottom,
                                           float* left, float* right,
                                           int* initial_orientation)
