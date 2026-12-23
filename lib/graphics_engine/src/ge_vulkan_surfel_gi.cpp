@@ -76,6 +76,7 @@ GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
                   m_profile_ms(), m_profile_counters(), m_profile_samples(0),
                   m_profile_failed(false), m_profile_experiment(0),
                   m_profile_period(0), m_profile_skip_nearby(false),
+                  m_profile_nearby_radius(1.0f),
                   m_miss_list_cleared(false)
 {
     for (Buffer& b : m_buffers)
@@ -562,7 +563,7 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
         "history %.0f), not cacheable %.0f (no coverage %.0f: too far %.0f, "
         "full cell %.0f), spawn tries %.0f (not static %.0f) (these need the "
         "frame cache), frame cache %s, history period %u, skip nearby %s, "
-        "trace experiment %s",
+        "nearby radius %.2f, trace experiment %s",
         m_profile_samples,
         m_profile_ms[0] / n, m_profile_ms[1] / n, m_profile_ms[2] / n,
         m_profile_ms[3] / n, m_profile_ms[4] / n, m_profile_ms[5] / n,
@@ -579,7 +580,7 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
         m_profile_counters[PC_SPAWN_NOT_STATIC] / n,
         isFrameCache() ? "on" : "off",
         m_profile_period, m_profile_skip_nearby ? "yes" : "no",
-        getTraceExperimentName(m_profile_experiment));
+        m_profile_nearby_radius, getTraceExperimentName(m_profile_experiment));
     memset(m_profile_ms, 0, sizeof(m_profile_ms));
     memset(m_profile_counters, 0, sizeof(m_profile_counters));
     m_profile_samples = 0;
@@ -776,10 +777,14 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         getGEConfig()->m_ray_tracing.m_gi_history_period;
     const bool skip_nearby_now =
         getGEConfig()->m_ray_tracing.m_gi_skip_nearby;
+    const float nearby_radius_now =
+        getGEConfig()->m_ray_tracing.m_gi_nearby_radius;
     if (profile && (m_profile_experiment != rt_experiment_now ||
         m_profile_period != rt_period_now ||
-        m_profile_skip_nearby != skip_nearby_now))
+        m_profile_skip_nearby != skip_nearby_now ||
+        m_profile_nearby_radius != nearby_radius_now))
     {
+        m_profile_nearby_radius = nearby_radius_now;
         m_profile_experiment = rt_experiment_now;
         m_profile_period = rt_period_now;
         m_profile_skip_nearby = skip_nearby_now;
@@ -814,6 +819,10 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     }
     if (rt_config.m_gi_skip_nearby)
         pc.m_options |= OPTION_SKIP_NEARBY;
+    // In 1/32 of a cell, 1 to 63
+    const unsigned nearby_radius = (unsigned)std::max(1.0f, std::min(63.0f,
+        rt_config.m_gi_nearby_radius * 32.0f + 0.5f));
+    pc.m_options |= nearby_radius << 26;
     // The history period of the tiles (0 is the default of the shader)
     pc.m_options |= (std::min(rt_config.m_gi_history_period, 255u)) << 16;
     // The time of the frame, at most a tenth of a second (a hitch, or the

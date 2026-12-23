@@ -254,16 +254,21 @@ vec4 getNearbyIrradiance(SurfelPixel p)
 {
     uint level = getSurfelLevel(p.m_camera_distance);
     float cell_size = getSurfelCellSize(level);
-    ivec3 center = ivec3(floor(p.m_position / cell_size));
+    // A surfel is looked at up to the radius (a cell, or less with the config)
+    // away, and so are the cells which the sphere of the radius touches
+    const float radius = cell_size * getSurfelNearbyRadius();
+    ivec3 first = ivec3(floor((p.m_position - radius) / cell_size));
+    ivec3 last = ivec3(floor((p.m_position + radius) / cell_size));
     vec3 irradiance = vec3(0.0);
     float weight_sum = 0.0;
-    for (int c = 0; c < 27; c++)
+    for (int z = first.z; z <= last.z; z++)
+    for (int y = first.y; y <= last.y; y++)
+    for (int x = first.x; x <= last.x; x++)
     {
-        ivec3 cell_position =
-            center + ivec3(c % 3, (c / 3) % 3, c / 9) - 1;
-        // Too far to have a surfel within a cell of the pixel
+        ivec3 cell_position = ivec3(x, y, z);
+        // Too far to have a surfel within the radius of the pixel
         if (getSurfelCellDistance2(p.m_position, cell_position, cell_size) >=
-            cell_size * cell_size)
+            radius * radius)
             continue;
         uint cell = getSurfelCell(cell_position, level);
         uint count = min(u_cell_count[cell], SURFEL_CELL_CAPACITY);
@@ -284,7 +289,7 @@ vec4 getNearbyIrradiance(SurfelPixel p)
                 // The rest of a surfel is only read if it's close enough
                 vec3 offset = p.m_position - spheres[j].xyz;
                 float offset_distance = length(offset);
-                if (offset_distance >= cell_size)
+                if (offset_distance >= radius)
                     continue;
                 // The rest together, most of them are used
                 vec3 normal = u_surfels_vec4[id * 3u + 1u].xyz;
@@ -293,7 +298,7 @@ vec4 getNearbyIrradiance(SurfelPixel p)
                 if (dot(offset, normal) < -0.05 * cell_size)
                     continue;
                 float facing = 0.5 + 0.5 * dot(p.m_normal, normal);
-                float falloff = 1.0 - offset_distance / cell_size;
+                float falloff = 1.0 - offset_distance / radius;
                 // A new surfel has a noisy mean
                 float weight = falloff * falloff * facing * facing *
                     min(irradiance_samples.w / SURFEL_CONFIDENT_SAMPLES, 1.0);

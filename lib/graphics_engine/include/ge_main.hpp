@@ -206,6 +206,16 @@ struct GERayTracingConfig
     // environment, the image is a bit different. It can be changed at any
     // time
     bool m_gi_skip_nearby;
+    // How far (in cells of the grid) the pixels which the surfels don't cover
+    // look for the surfels around them (getNearbyIrradiance), the cells which
+    // the sphere of this radius touches are looked at: 1 is the default (3
+    // cells in every direction: 27, a bit less with the cells which are too
+    // far), 0.75 is 15 on average and 0.5 or less is 8 (2 in every direction).
+    // A smaller one is faster and finds less light around the pixels which
+    // are away from the surfels, the weight of a surfel goes to 0 at the
+    // radius, so there is no seam. From 1/32 to 63/32 of a cell, it can be
+    // changed at any time
+    float m_gi_nearby_radius;
     // ------------------------------------------------------------------------
     GERayTracingConfig()
     {
@@ -226,6 +236,7 @@ struct GERayTracingConfig
         m_gi_trace_experiment = 0;
         m_gi_history_period = 8;
         m_gi_skip_nearby = false;
+        m_gi_nearby_radius = 1.0f;
     }
 };
 enum GEShadowType : unsigned
