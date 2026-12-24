@@ -798,7 +798,7 @@ if(NOT SERVER_ONLY)
         target_link_libraries(supertuxkart "-weak_framework IOSurface -framework QuartzCore ${MOLTENVK_LIBRARY}")
     endif()
     if (IOS)
-        target_link_libraries(supertuxkart "-weak_framework CoreHaptics -framework QuartzCore -framework CoreGraphics -framework AVFoundation -framework AudioToolbox -framework GameController -framework OpenGLES -framework UIKit -framework CoreAudio -framework Foundation -framework GLKit")
+        target_link_libraries(supertuxkart "-weak_framework CoreHaptics -framework QuartzCore -framework CoreGraphics -framework AVFoundation -framework AudioToolbox -framework GameController -framework OpenGLES -framework UIKit -framework CoreAudio -framework Foundation -framework GLKit -framework CoreBluetooth")
         # tvOS doesn't have CoreMotion framwork
         include(CheckCSourceCompiles)
         set(prev_req_lib ${CMAKE_REQUIRED_LIBRARIES})
