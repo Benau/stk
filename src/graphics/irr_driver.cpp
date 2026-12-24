@@ -944,7 +944,7 @@ begin:
 #ifdef ENABLE_SCREEN_ORIENTATION_HANDLING
     m_screen_orientation = (int)SDL_GetDisplayOrientation(0);
 #endif
-#ifdef IOS_STK
+#if defined(ANDROID) || defined(IOS_STK)
     m_screen_padding = getScreenPadding();
 #endif
     if (GUIEngine::isNoGraphics())
@@ -2193,9 +2193,10 @@ void IrrDriver::doScreenShot()
     image->drop();
 }   // doScreenShot
 
-#ifdef IOS_STK
+#if defined(ANDROID) || defined(IOS_STK)
 // --------------------------------------------------------------------------------------------
-/** Returns the padding of each side of the screen required by the safe area. */
+/** Returns the padding of each side of the screen required by the safe area
+ *  (iOS) or the display cutout (Android). */
 core::recti IrrDriver::getScreenPadding() const
 {
     return core::recti(m_device->getLeftPadding(), m_device->getTopPadding(),
@@ -2223,9 +2224,10 @@ void IrrDriver::handleWindowResize()
     screen_orientation_changed = m_screen_orientation != new_orientation;
 #endif
     bool screen_padding_changed = false;
-#ifdef IOS_STK
-    // The safe area can change later than the size or the orientation, for
-    // example when iPhone Duo is folded or the phone is rotated by 180 degrees
+#if defined(ANDROID) || defined(IOS_STK)
+    // The safe area or the display cutout can change later than the size or
+    // the orientation, for example when iPhone Duo is folded or the phone is
+    // rotated by 180 degrees
     const core::recti new_padding = getScreenPadding();
     screen_padding_changed = m_screen_padding != new_padding;
 #endif
@@ -2239,7 +2241,7 @@ void IrrDriver::handleWindowResize()
             return;
 
         m_screen_orientation = new_orientation;
-#ifdef IOS_STK
+#if defined(ANDROID) || defined(IOS_STK)
         m_screen_padding = new_padding;
 #endif
         m_actual_screen_size = new_size;

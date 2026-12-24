@@ -146,8 +146,9 @@ public:
 
 private:
     int                   m_screen_orientation;
-#ifdef IOS_STK
-    /** Safe area padding (left, top, right, bottom) of the current layout. */
+#if defined(ANDROID) || defined(IOS_STK)
+    /** Safe area or display cutout padding (left, top, right, bottom) of the
+     *  current layout. */
     core::recti           m_screen_padding;
     core::recti           getScreenPadding() const;
 #endif

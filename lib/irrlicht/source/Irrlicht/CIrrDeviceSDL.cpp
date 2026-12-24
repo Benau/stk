@@ -57,7 +57,8 @@ namespace irr
 extern "C" void init_objc(SDL_SysWMinfo* info, float* top, float* bottom, float* left, float* right);
 extern "C" void enable_momentum_scroll();
 extern "C" int handle_app_event(void* userdata, SDL_Event* event);
-extern "C" void Android_initDisplayCutout(float* top, float* bottom, float* left, float* right, int* initial_orientation);
+extern "C" void Android_initDisplayCutout(float* top, float* bottom, float* left, float* right);
+extern "C" bool Android_displayCutoutChanged();
 extern "C" int Android_disablePadding();
 extern "C" void Android_initDisablePadding();
 
@@ -70,7 +71,7 @@ CIrrDeviceSDL::CIrrDeviceSDL(const SIrrlichtCreationParameters& param)
 	MouseX(0), MouseY(0), MouseButtonStates(0),
 	Width(param.WindowSize.Width), Height(param.WindowSize.Height),
 	TopPadding(0), BottomPadding(0), LeftPadding(0), RightPadding(0),
-	InitialOrientation(0), WindowHasFocus(false), WindowMinimized(false),
+	WindowHasFocus(false), WindowMinimized(false),
 	Resizable(false), AccelerometerIndex(-1), AccelerometerInstance(-1),
 	GyroscopeIndex(-1), GyroscopeInstance(-1)
 {
@@ -150,9 +151,7 @@ CIrrDeviceSDL::CIrrDeviceSDL(const SIrrlichtCreationParameters& param)
 #endif
 #ifdef ANDROID
 			Android_initDisablePadding();
-			Android_initDisplayCutout(&TopPadding, &BottomPadding, &LeftPadding, &RightPadding, &InitialOrientation);
-#else
-                        (void)InitialOrientation;
+			Android_initDisplayCutout(&TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
 #endif
 			core::stringc sdlversion = "Compiled SDL Version ";
 			sdlversion += Info.version.major;
@@ -1031,6 +1030,12 @@ bool CIrrDeviceSDL::run()
 	if (Window)
 		init_objc(&Info, &TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
 #endif
+#ifdef ANDROID
+	// Same for the display cutout, for example when a foldable is rotated or
+	// folded
+	if (Android_displayCutoutChanged())
+		Android_initDisplayCutout(&TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
+#endif
 
 	return !Close;
 }
@@ -1635,12 +1640,6 @@ s32 CIrrDeviceSDL::getLeftPadding()
 #ifdef ANDROID
 	if (Android_disablePadding() != 0)
 		return 0;
-#if SDL_VERSION_ATLEAST(2, 0, 9)
-	if ((InitialOrientation == SDL_ORIENTATION_LANDSCAPE ||
-		InitialOrientation == SDL_ORIENTATION_LANDSCAPE_FLIPPED) &&
-		SDL_GetDisplayOrientation(0) != InitialOrientation)
-		return RightPadding;
-#endif
 	return LeftPadding;
 #else
 	return LeftPadding * getNativeScaleX();
@@ -1651,14 +1650,8 @@ s32 CIrrDeviceSDL::getLeftPadding()
 s32 CIrrDeviceSDL::getRightPadding()
 {
 #ifdef ANDROID
-#if SDL_VERSION_ATLEAST(2, 0, 9)
 	if (Android_disablePadding() != 0)
 		return 0;
-	if ((InitialOrientation == SDL_ORIENTATION_LANDSCAPE ||
-		InitialOrientation == SDL_ORIENTATION_LANDSCAPE_FLIPPED) &&
-		SDL_GetDisplayOrientation(0) != InitialOrientation)
-		return LeftPadding;
-#endif
 	return RightPadding;
 #else
 	return RightPadding * getNativeScaleX();

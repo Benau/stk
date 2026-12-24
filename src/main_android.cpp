@@ -34,6 +34,7 @@ extern int android_main(int argc, char *argv[]);
 
 extern "C" JNIEXPORT void JNICALL debugMsg(JNIEnv* env, jclass cls, jstring msg);
 extern "C" JNIEXPORT void JNICALL handlePadding(JNIEnv* env, jclass cls, jboolean val);
+extern "C" JNIEXPORT void JNICALL handleDisplayCutout(JNIEnv* env, jclass cls);
 extern "C" JNIEXPORT void JNICALL addDNSSrvRecords(JNIEnv* env, jclass cls, jstring name, jint weight);
 extern "C" JNIEXPORT void JNICALL surfaceCreatedJNI(JNIEnv* env, jclass cls,
                                                     jlong listener);
@@ -83,6 +84,7 @@ void registering_natives()
     {
         { "debugMsg",           "(Ljava/lang/String;)V", (void*)&debugMsg },
         { "handlePadding",      "(Z)V", (void*)&handlePadding },
+        { "handleDisplayCutout", "()V", (void*)&handleDisplayCutout },
         { "addDNSSrvRecords",   "(Ljava/lang/String;I)V", (void*)&addDNSSrvRecords },
         { "surfaceCreatedJNI",   "(J)V", (void*)&surfaceCreatedJNI },
         { "surfaceDestroyedJNI", "(J)V", (void*)&surfaceDestroyedJNI }
