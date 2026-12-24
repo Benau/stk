@@ -98,11 +98,11 @@ public class SuperTuxKartActivity extends SDLActivity
     private View m_splash_screen;
     private STKEditText m_stk_edittext;
     private int m_bottom_y;
-    private int m_intial_orientation;
-    private float m_top_padding;
-    private float m_bottom_padding;
-    private float m_left_padding;
-    private float m_right_padding;
+    // Written by the UI thread and read by the SDL thread
+    private volatile float m_top_padding;
+    private volatile float m_bottom_padding;
+    private volatile float m_left_padding;
+    private volatile float m_right_padding;
     private AtomicInteger m_keyboard_height;
     private AtomicInteger m_moved_height;
     // Set by the native code once the native methods below are registered
@@ -115,6 +115,8 @@ public class SuperTuxKartActivity extends SDLActivity
     public native static void debugMsg(String msg);
     // ------------------------------------------------------------------------
     private native static void handlePadding(boolean val);
+    // ------------------------------------------------------------------------
+    private native static void handleDisplayCutout();
     // ------------------------------------------------------------------------
     private native static void saveKeyboardHeight(int height);
     // ------------------------------------------------------------------------
@@ -315,7 +317,7 @@ public class SuperTuxKartActivity extends SDLActivity
         m_progress_dialog = null;
         m_progress_bar = null;
         m_splash_screen = null;
-        m_bottom_y = m_intial_orientation = 0;
+        m_bottom_y = 0;
         m_top_padding = m_bottom_padding = m_left_padding = m_right_padding =
             0.0f;
         final View root = getWindow().getDecorView().findViewById(
@@ -506,8 +508,6 @@ public class SuperTuxKartActivity extends SDLActivity
     // ------------------------------------------------------------------------
     public float getRightPadding()                  { return m_right_padding; }
     // ------------------------------------------------------------------------
-    public int getInitialOrientation()         { return m_intial_orientation; }
-    // ------------------------------------------------------------------------
 
     public void showExtractProgress(final int progress)
     {
@@ -586,21 +586,52 @@ public class SuperTuxKartActivity extends SDLActivity
     public void onAttachedToWindow()
     {
         super.onAttachedToWindow();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-        {
-            DisplayCutout dc = getWindow().getDecorView().getRootWindowInsets()
-                .getDisplayCutout();
-            if (dc != null)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
+            return;
+        View decor = getWindow().getDecorView();
+        updateDisplayCutout(decor.getRootWindowInsets());
+        // The insets are relative to the current rotation of the window, and
+        // Android sends them again when it is rotated (also by 180 degrees) or
+        // when a foldable switches to its other screen, which can have a
+        // different cutout
+        decor.setOnApplyWindowInsetsListener(
+            new View.OnApplyWindowInsetsListener()
             {
-                m_top_padding = (float)dc.getBoundingRectTop().height();
-                m_bottom_padding = (float)dc.getBoundingRectBottom().height();
-                m_left_padding = (float)dc.getBoundingRectLeft().width();
-                m_right_padding = (float)dc.getBoundingRectRight().width();
-                // Left or right will depend on the device initial orientation
-                // So save it for dealing with device rotation later
-                m_intial_orientation = SDLActivity.getCurrentOrientation();
-            }
+                @Override
+                public WindowInsets onApplyWindowInsets(View v,
+                                                        WindowInsets insets)
+                {
+                    updateDisplayCutout(insets);
+                    return v.onApplyWindowInsets(insets);
+                }
+            });
+    }
+    // ------------------------------------------------------------------------
+    /* Saves the size of the cutout at each side of the screen, only called for
+     * Android 10 or later. */
+    private void updateDisplayCutout(WindowInsets insets)
+    {
+        if (insets == null)
+            return;
+        float top = 0.0f, bottom = 0.0f, left = 0.0f, right = 0.0f;
+        DisplayCutout dc = insets.getDisplayCutout();
+        if (dc != null)
+        {
+            top = (float)dc.getBoundingRectTop().height();
+            bottom = (float)dc.getBoundingRectBottom().height();
+            left = (float)dc.getBoundingRectLeft().width();
+            right = (float)dc.getBoundingRectRight().width();
         }
+        if (top == m_top_padding && bottom == m_bottom_padding &&
+            left == m_left_padding && right == m_right_padding)
+            return;
+        m_top_padding = top;
+        m_bottom_padding = bottom;
+        m_left_padding = left;
+        m_right_padding = right;
+        // Before that STK will read them itself when it creates the window
+        if (m_natives_registered)
+            handleDisplayCutout();
     }
     // ------------------------------------------------------------------------
     @Override
