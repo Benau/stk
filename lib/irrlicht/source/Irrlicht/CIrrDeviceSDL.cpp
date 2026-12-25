@@ -147,6 +147,19 @@ CIrrDeviceSDL::CIrrDeviceSDL(const SIrrlichtCreationParameters& param)
 				return;
 #endif
 #ifdef IOS_STK
+			// The window always uses the size of its scene instead of the
+			// requested one, which is the desktop size read before the scene
+			// is rotated to landscape. SDL sends no event if the window has
+			// the right size already when it is created, so the scale used for
+			// the safe area would be wrong until the next resize
+			int real_width = 0;
+			int real_height = 0;
+			SDL_GetWindowSize(Window, &real_width, &real_height);
+			if (real_width > 0 && real_height > 0)
+			{
+				Width = real_width;
+				Height = real_height;
+			}
 			init_objc(&Info, &TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
 #endif
 #ifdef ANDROID
