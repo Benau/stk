@@ -76,7 +76,6 @@ GEVulkanSurfelGI::GEVulkanSurfelGI(GEVulkanDriver* vk,
                   m_profile_ms(), m_profile_counters(), m_profile_samples(0),
                   m_profile_failed(false), m_profile_experiment(0),
                   m_profile_period(0), m_profile_skip_nearby(false),
-                  m_profile_nearby_radius(1.0f),
                   m_miss_list_cleared(false)
 {
     for (Buffer& b : m_buffers)
@@ -193,7 +192,8 @@ void GEVulkanSurfelGI::createBuffers()
         sizeof(uint32_t) * (12 + m_size.Width * m_size.Height),
         sizeof(uint32_t) * ((m_size.Width + 7) / 8) * ((m_size.Height + 7) / 8),
         sizeof(uint32_t) * (4 * TRACE_LIST_COUNT +
-            TRACE_LIST_COUNT * MAX_SURFELS)
+            TRACE_LIST_COUNT * MAX_SURFELS),
+        sizeof(SurfelProbe) * CELL_COUNT
     }};
     for (unsigned i = 0; i < BI_COUNT; i++)
     {
@@ -557,17 +557,18 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
     total /= n;
     GE::logMessage(GLL_INFO,
         "GEVulkanSurfelGI gpu ms (mean of %u frames): clear %.3f update %.3f "
-        "trace %.3f apply %.3f gather %.3f spawn %.3f (the first viewport) "
-        "other viewports %.3f total %.3f | free surfels %.0f "
+        "trace %.3f probe %.3f apply %.3f gather %.3f spawn %.3f (the first "
+        "viewport) other viewports %.3f total %.3f | free surfels %.0f "
         "of %u, traced young %.0f converged %.0f, misses %.0f (turn %.0f "
         "history %.0f), not cacheable %.0f (no coverage %.0f: too far %.0f, "
         "full cell %.0f), spawn tries %.0f (not static %.0f) (these need the "
         "frame cache), frame cache %s, history period %u, skip nearby %s, "
-        "nearby radius %.2f, trace experiment %s",
+        "trace experiment %s",
         m_profile_samples,
         m_profile_ms[0] / n, m_profile_ms[1] / n, m_profile_ms[2] / n,
         m_profile_ms[3] / n, m_profile_ms[4] / n, m_profile_ms[5] / n,
-        m_profile_ms[6] / n, total, m_profile_counters[PC_FREE] / n,
+        m_profile_ms[6] / n, m_profile_ms[7] / n, total,
+        m_profile_counters[PC_FREE] / n,
         m_surfel_count, m_profile_counters[PC_YOUNG] / n,
         m_profile_counters[PC_CONVERGED] / n,
         m_profile_counters[PC_MISS] / n, m_profile_counters[PC_MISS_TURN] / n,
@@ -580,7 +581,7 @@ void GEVulkanSurfelGI::readProfile(unsigned slot)
         m_profile_counters[PC_SPAWN_NOT_STATIC] / n,
         isFrameCache() ? "on" : "off",
         m_profile_period, m_profile_skip_nearby ? "yes" : "no",
-        m_profile_nearby_radius, getTraceExperimentName(m_profile_experiment));
+        getTraceExperimentName(m_profile_experiment));
     memset(m_profile_ms, 0, sizeof(m_profile_ms));
     memset(m_profile_counters, 0, sizeof(m_profile_counters));
     m_profile_samples = 0;
@@ -630,6 +631,7 @@ void GEVulkanSurfelGI::createPipelines()
     createPipeline("surfel_gi_update.comp", &m_pipelines[PI_UPDATE]);
     createPipeline("surfel_gi_trace.comp", &m_pipelines[PI_TRACE],
         constants.getInfo());
+    createPipeline("surfel_gi_probe.comp", &m_pipelines[PI_PROBE]);
     createPipeline("surfel_gi_apply.comp", &m_pipelines[PI_APPLY]);
     createPipeline("surfel_gi_gather.comp", &m_pipelines[PI_GATHER]);
     createPipeline("surfel_gi_spawn.comp", &m_pipelines[PI_SPAWN]);
@@ -777,14 +779,10 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         getGEConfig()->m_ray_tracing.m_gi_history_period;
     const bool skip_nearby_now =
         getGEConfig()->m_ray_tracing.m_gi_skip_nearby;
-    const float nearby_radius_now =
-        getGEConfig()->m_ray_tracing.m_gi_nearby_radius;
     if (profile && (m_profile_experiment != rt_experiment_now ||
         m_profile_period != rt_period_now ||
-        m_profile_skip_nearby != skip_nearby_now ||
-        m_profile_nearby_radius != nearby_radius_now))
+        m_profile_skip_nearby != skip_nearby_now))
     {
-        m_profile_nearby_radius = nearby_radius_now;
         m_profile_experiment = rt_experiment_now;
         m_profile_period = rt_period_now;
         m_profile_skip_nearby = skip_nearby_now;
@@ -819,10 +817,6 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     }
     if (rt_config.m_gi_skip_nearby)
         pc.m_options |= OPTION_SKIP_NEARBY;
-    // In 1/32 of a cell, 1 to 63
-    const unsigned nearby_radius = (unsigned)std::max(1.0f, std::min(63.0f,
-        rt_config.m_gi_nearby_radius * 32.0f + 0.5f));
-    pc.m_options |= nearby_radius << 26;
     // The history period of the tiles (0 is the default of the shader)
     pc.m_options |= (std::min(rt_config.m_gi_history_period, 255u)) << 16;
     // The time of the frame, at most a tenth of a second (a hitch, or the
@@ -978,7 +972,16 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
     if (profile)
         writeStamp(cmd, slot, PS_TRACE);
 
-    // 4. Irradiance of the pixels and new surfels, per viewport
+    // 4. The ambient cube of the surfels of every cell, for the pixels which
+    // the surfels don't cover
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+        m_pipelines[PI_PROBE]);
+    vkCmdDispatch(cmd, groups64(CELL_COUNT), 1, 1);
+    computeToComputeBarrier(cmd, 0);
+    if (profile)
+        writeStamp(cmd, slot, PS_PROBE);
+
+    // 5. Irradiance of the pixels and new surfels, per viewport
     const bool defer = (pc.m_cache & CACHE_DEFER) != 0;
     // The first viewport with pixels has the stamps of its passes
     bool stamp_viewport = profile;

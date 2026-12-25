@@ -10,16 +10,16 @@
 // is used is kept alive.
 //
 // A pixel which they don't cover enough (a kart, or a hole between them) gets
-// the irradiance of the surfels within a cell around it too, the ones which it
-// is in front of, like an irradiance probe made of them (a kart in a room is
-// lit by the surfels of its floor and its walls, not by the sky). They are in
-// the 3x3x3 cells around the cell of the pixel: the 2x2x2 nearest cells only
-// have all the surfels within half a cell, a farther one would be in them on
-// one side of the border of a cell and not on the other, which is a seam on
-// the kart, and half a cell is too short (the ground under a kart is hidden,
-// it has no surfels). The ones which face the same way weigh the most, but all
-// of them weigh some, so a side which no surfel faces still gets the color of
-// the room. It doesn't keep them alive or stop a spawn.
+// the irradiance of the surfels within a cell around it too, like an
+// irradiance probe made of them (a kart in a room is lit by the surfels of its
+// floor and its walls, not by the sky). surfel_gi_probe.comp averaged the
+// surfels of every cell into the ambient cube of its probe (SurfelProbe of
+// utils/surfel_gi.glsl), and the pixel reads the 3x3x3 cubes around its cell:
+// the 2x2x2 nearest cells only reach half a cell, and half a cell is too short
+// (the ground under a kart is hidden, it has no surfels). A cube is weighted
+// by the distance of the pixel to its cell (1 in its own cell, 0 at a cell
+// away), so there is no seam. It doesn't keep the surfels alive or stop a
+// spawn.
 //
 // Every 8x8 tile of the viewport spawns a surfel at its least covered pixel if
 // the surfels don't cover it enough and its cell is not full (with the
@@ -51,8 +51,8 @@ layout(set = 2, binding = 2, rgba16f) uniform writeonly image2D u_out;
 // reads it), the irradiance (packSurfelIrradiance) and the surface
 // (packHistorySurface of utils/prev_camera.glsl) of a pixel, 0 if it can't be
 // reused
-layout(set = 2, binding = 12, rg32ui) uniform readonly uimage2D u_history_in;
-layout(set = 2, binding = 13, rg32ui) uniform writeonly uimage2D u_history_out;
+layout(set = 2, binding = 13, rg32ui) uniform readonly uimage2D u_history_in;
+layout(set = 2, binding = 14, rg32ui) uniform writeonly uimage2D u_history_out;
 
 // The pixels which surfel_gi_apply.comp couldn't reuse (packSurfelPixel), for
 // surfel_gi_gather.comp, which is dispatched with m_dispatch (it's the number
@@ -249,67 +249,64 @@ SurfelGather gatherSurfels(SurfelPixel p)
 
 // ----------------------------------------------------------------------------
 // The irradiance of the surfels within a cell of a pixel which they don't
-// cover (alpha is how much of it there is), see above
+// cover (alpha is how much of it there is), see above. The surfels of every
+// cell were summed into its ambient cube by surfel_gi_probe.comp (u_probes),
+// so the pixel reads one cube per cell instead of all the surfels in them.
+// The cube of a cell is evaluated at the normal of the pixel, and the cubes
+// are weighted by the distance of the pixel to their cell (1 in its own cell,
+// 0 at a cell away, the same reach as the surfels which it looked at)
 vec4 getNearbyIrradiance(SurfelPixel p)
 {
     uint level = getSurfelLevel(p.m_camera_distance);
     float cell_size = getSurfelCellSize(level);
-    // A surfel is looked at up to the radius (a cell, or less with the config)
-    // away, and so are the cells which the sphere of the radius touches
-    const float radius = cell_size * getSurfelNearbyRadius();
-    ivec3 first = ivec3(floor((p.m_position - radius) / cell_size));
-    ivec3 last = ivec3(floor((p.m_position + radius) / cell_size));
+    ivec3 center = ivec3(floor(p.m_position / cell_size));
     vec3 irradiance = vec3(0.0);
     float weight_sum = 0.0;
-    for (int z = first.z; z <= last.z; z++)
-    for (int y = first.y; y <= last.y; y++)
-    for (int x = first.x; x <= last.x; x++)
+    // The same without the confidence of the surfels, see below
+    float geometric_sum = 0.0;
+    for (int z = -1; z <= 1; z++)
+    for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++)
     {
-        ivec3 cell_position = ivec3(x, y, z);
-        // Too far to have a surfel within the radius of the pixel
-        if (getSurfelCellDistance2(p.m_position, cell_position, cell_size) >=
-            radius * radius)
+        ivec3 cell_position = center + ivec3(x, y, z);
+        // Too far to have a surfel within a cell of the pixel
+        float distance2 =
+            getSurfelCellDistance2(p.m_position, cell_position, cell_size);
+        if (distance2 >= cell_size * cell_size)
             continue;
         uint cell = getSurfelCell(cell_position, level);
-        uint count = min(u_cell_count[cell], SURFEL_CELL_CAPACITY);
-        uint list = cell * (SURFEL_CELL_CAPACITY / 4u);
-        for (uint i = 0u; i < count; i += 4u)
+        SurfelProbe probe = u_probes[cell];
+        // Empty, or another cell hashed to the same slot of the grid
+        if (any(notEqual(probe.m_key,
+            getSurfelProbeKey(cell_position, level))))
+            continue;
+        float falloff = 1.0 - sqrt(distance2) / cell_size;
+        float cell_weight = falloff * falloff;
+        for (uint f = 0u; f < 6u; f++)
         {
-            // The ids 4 at a time like gatherSurfels()
-            uvec4 ids = u_cell_surfels4[list + i / 4u];
-            vec4 spheres[4];
-            for (uint j = 0u; j < 4u; j++)
-            {
-                spheres[j] = u_surfels_vec4[
-                    min(ids[j], pc.m_surfel_count - 1u) * 3u];
-            }
-            for (uint j = 0u; j < 4u && i + j < count; j++)
-            {
-                uint id = ids[j];
-                // The rest of a surfel is only read if it's close enough
-                vec3 offset = p.m_position - spheres[j].xyz;
-                float offset_distance = length(offset);
-                if (offset_distance >= radius)
-                    continue;
-                // The rest together, most of them are used
-                vec3 normal = u_surfels_vec4[id * 3u + 1u].xyz;
-                vec4 irradiance_samples = u_surfels_vec4[id * 3u + 2u];
-                // Behind it is the other side of its wall
-                if (dot(offset, normal) < -0.05 * cell_size)
-                    continue;
-                float facing = 0.5 + 0.5 * dot(p.m_normal, normal);
-                float falloff = 1.0 - offset_distance / radius;
-                // A new surfel has a noisy mean
-                float weight = falloff * falloff * facing * facing *
-                    min(irradiance_samples.w / SURFEL_CONFIDENT_SAMPLES, 1.0);
-                irradiance += irradiance_samples.xyz * weight;
-                weight_sum += weight;
-            }
+            float facing = dot(p.m_normal, getSurfelProbeFaceDir(f));
+            if (facing <= 0.0)
+                continue;
+            float weight = facing * facing * cell_weight;
+            irradiance += probe.m_faces[f].rgb * weight;
+            weight_sum += probe.m_faces[f].a * weight;
+            geometric_sum += weight;
         }
     }
     if (weight_sum == 0.0)
         return vec4(0.0);
-    return vec4(irradiance / weight_sum, clamp(weight_sum, 0.0, 1.0));
+    // The mean confidence of the surfels of the cells which the pixel reads,
+    // not the sum of their weights: which cells of the grid are within a cell
+    // of the pixel, and how far, changes as it moves (a kart driving over
+    // them sees them appear and disappear one by one, and the cells under it
+    // are hidden from the camera so they have no surfels), so the sum went
+    // from 1.0 to 0.65 in a few frames for the ear of a kart, which is more
+    // than half a cell above the ground, and its coverage flickered. Twice
+    // the mean confidence: a ground surfel has 1.0 on its up face and 0.25 on
+    // its side faces (see surfel_gi_probe.comp), and a pixel facing up reads
+    // the up face, one facing sideways a side face
+    return vec4(irradiance / weight_sum,
+        clamp(2.0 * weight_sum / geometric_sum, 0.0, 1.0));
 }   // getNearbyIrradiance
 
 // ----------------------------------------------------------------------------

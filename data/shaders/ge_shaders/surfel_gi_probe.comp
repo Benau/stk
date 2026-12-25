@@ -1,0 +1,106 @@
+// Pass of GEVulkanSurfelGI after surfel_gi_trace.comp (see
+// utils/surfel_gi.glsl), one thread per cell of the grid: the ambient cube of
+// the surfels in the cell (SurfelProbe of utils/surfel_gi.glsl), for the
+// pixels which the surfels don't cover (getNearbyIrradiance of
+// utils/surfel_gi_apply.glsl). The surfels around a pixel are averaged once
+// per cell instead of once per pixel: a kart is lit by the ground under it,
+// whose cell is the one below the kart, and the cells are read with the
+// distance of the pixel to them. The faces are the confidence weighted means
+// of the surfels of the cell, not their sums, so the coverage of the pixels
+// which read them doesn't change when a surfel spawns (it has no confidence
+// yet) or is recycled: a cell which fills in or empties would otherwise change
+// its pixels' coverage with every surfel which spawns or is recycled.
+//
+// The cell of a slot is the one of the surfel of the slot with the lowest id:
+// the cells of the grid are cleared by surfel_gi_clear.comp and filled by
+// surfel_gi_update.comp, and when two cells hash to the same slot this picks
+// the same one every frame (the other cell has no probe until the collision
+// is gone), instead of whichever surfel happened to write its key last
+layout(local_size_x = 64) in;
+
+#define SURFEL_SET 2
+#include "utils/surfel_gi.glsl"
+
+// The key of the cell of the grid the slot is for, from a surfel which is in
+// it: the level of its binning (surfel_gi_update.comp) whose hash is the slot,
+// 0 if there is none
+ivec4 getSurfelProbeCell(uint cell, uint id)
+{
+    vec4 sphere = u_surfels_vec4[id * 3u];
+    vec3 position = sphere.xyz;
+    float camera_distance = getSurfelCameraDistance(position);
+    uint first_level = getSurfelLevel(
+        max(camera_distance - sphere.w, 0.0));
+    uint last_level = getSurfelLevel(camera_distance + sphere.w);
+    for (uint level = first_level; level <= last_level; level++)
+    {
+        if (getSurfelCell(position, level) != cell)
+            continue;
+        return getSurfelProbeKey(ivec3(floor(position /
+            getSurfelCellSize(level))), level);
+    }
+    return ivec4(0);
+}   // getSurfelProbeCell
+
+void main()
+{
+    uint cell = gl_GlobalInvocationID.x;
+    if (cell >= SURFEL_CELL_COUNT)
+        return;
+    uint count = min(u_cell_count[cell], SURFEL_CELL_CAPACITY);
+    uint list = cell * (SURFEL_CELL_CAPACITY / 4u);
+    // The surfel of the slot with the lowest id, see above
+    uint lowest = ~0u;
+    for (uint i = 0u; i < count; i += 4u)
+    {
+        uvec4 ids = u_cell_surfels4[list + i / 4u];
+        for (uint j = 0u; j < 4u && i + j < count; j++)
+            lowest = min(lowest, ids[j]);
+    }
+    ivec4 key = count > 0u ? getSurfelProbeCell(cell, lowest) : ivec4(0);
+    vec4 faces[6];
+    for (uint f = 0u; f < 6u; f++)
+        faces[f] = vec4(0.0);
+    float confidence_sum = 0.0;
+    if (key.w != 0)
+    {
+        uint level = uint(key.w - 1);
+        float cell_size = getSurfelCellSize(level);
+        for (uint i = 0u; i < count; i += 4u)
+        {
+            // The ids 4 at a time like gatherSurfels()
+            uvec4 ids = u_cell_surfels4[list + i / 4u];
+            for (uint j = 0u; j < 4u && i + j < count; j++)
+            {
+                uint id = ids[j];
+                vec3 position = u_surfels_vec4[id * 3u].xyz;
+                // Another cell hashed to the same slot
+                if (any(notEqual(ivec3(floor(position / cell_size)),
+                    key.xyz)))
+                    continue;
+                vec3 normal = u_surfels_vec4[id * 3u + 1u].xyz;
+                vec4 irradiance_samples = u_surfels_vec4[id * 3u + 2u];
+                // A new surfel has a noisy mean
+                float confidence = min(
+                    irradiance_samples.w / SURFEL_CONFIDENT_SAMPLES, 1.0);
+                confidence_sum += confidence;
+                for (uint f = 0u; f < 6u; f++)
+                {
+                    float facing = 0.5 + 0.5 * dot(
+                        getSurfelProbeFaceDir(f), normal);
+                    float weight = facing * facing * confidence;
+                    faces[f] += vec4(irradiance_samples.xyz * weight, weight);
+                }
+            }
+        }
+    }
+    // The mean of the surfels weighted by their confidence, so the coverage
+    // of the pixels which read it doesn't change when a surfel spawns (it has
+    // no confidence yet) or is recycled: a cell which only has new surfels
+    // gets as much coverage as their confidence (they are noisy)
+    float inv_confidence = confidence_sum > 0.0 ?
+        1.0 / max(confidence_sum, 1.0) : 0.0;
+    u_probes[cell].m_key = key;
+    for (uint f = 0u; f < 6u; f++)
+        u_probes[cell].m_faces[f] = faces[f] * inv_confidence;
+}   // main

@@ -8,6 +8,8 @@
 //                        puts them in the cells of the grid they touch
 // surfel_gi_trace.comp:  traces a few cosine weighted rays from every surfel
 //                        in the static scene and adds them to its irradiance
+// surfel_gi_probe.comp:  sums the surfels of every cell into its ambient cube,
+//                        for the pixels which the surfels don't cover
 // surfel_gi_apply.comp:  the irradiance of every pixel from the surfels of its
 //                        cell, and a new surfel where the surfels don't cover
 //                        the static scene enough
@@ -87,13 +89,6 @@ const uint SURFEL_OPTION_STATS = 16u;
 // Bits 16 to 23 are the history period, this is the next one
 // GERayTracingConfig::m_gi_skip_nearby
 const uint SURFEL_OPTION_SKIP_NEARBY = 1u << 24u;
-// Bits 26 to 31 are the radius of getNearbyIrradiance in 1/32 of a cell (0 is
-// 1), GERayTracingConfig::m_gi_nearby_radius
-float getSurfelNearbyRadius()
-{
-    uint radius = (pc.m_options >> 26u) & 63u;
-    return radius == 0u ? 1.0 : float(radius) / 32.0;
-}
 // The part of its radius, so it still covers the pixels of its surface (they
 // are in the plane of the surfel up to half of the radius)
 const float SURFEL_SPAWN_BIAS = 0.04;
@@ -168,6 +163,42 @@ layout(std430, set = SURFEL_SET, binding = 7) buffer SurfelCellSpawns
 {
     uint u_cell_spawns[];
 };
+
+// The ambient cube of the surfels of a cell of the grid (see
+// surfel_gi_probe.comp and getNearbyIrradiance of utils/surfel_gi_apply.glsl):
+// the surfels around a pixel are averaged once per cell, not once per pixel,
+// so the pixels which the surfels don't cover (a kart, the grass) are cheap
+struct SurfelProbe
+{
+    // The cell it is for: the bits of its position and its level + 1 (0 if no
+    // surfel is in the slot in the frame, or another cell hashed to it)
+    ivec4 m_key;
+    // The 6 faces (+x, -x, +y, -y, +z, -z) of the mean of the irradiance of
+    // the surfels of the cell weighted by their facing and confidence, and
+    // the mean of those weights (not their sums, so the coverage which a
+    // pixel reads doesn't change with the number of surfels of the cell, nor
+    // when one of them spawns or is recycled)
+    vec4 m_faces[6];
+};
+
+layout(std430, set = SURFEL_SET, binding = 12) buffer SurfelProbes
+{
+    SurfelProbe u_probes[];
+};
+
+// The key of the probe of a cell, the position and the level of the cell
+ivec4 getSurfelProbeKey(ivec3 cell_position, uint level)
+{
+    return ivec4(cell_position, int(level) + 1);
+}
+
+// The direction of a face of a SurfelProbe
+vec3 getSurfelProbeFaceDir(uint face)
+{
+    vec3 dir = vec3(0.0);
+    dir[face >> 1u] = (face & 1u) == 0u ? 1.0 : -1.0;
+    return dir;
+}
 
 // With the frame cache, the surfels which surfel_gi_trace.comp traces in the
 // frame, put in 2 lists by surfel_gi_update.comp: the ones which didn't
