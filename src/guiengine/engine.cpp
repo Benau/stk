@@ -1102,6 +1102,31 @@ namespace GUIEngine
     int g_expected_icon_count = 0;
 
     // -----------------------------------------------------------------------
+    /** Draws a frame of the loading screen when STK is launched. No other
+     *  frame may follow for a while, so the screen size is checked before and
+     *  after: it can change at any time, for example when iPhone Duo is folded
+     *  during the splash screen, and the Vulkan driver may only find out when
+     *  the frame is presented. The frame is drawn again in that case.
+     */
+    static void renderLaunchFrame(bool clear_icons, bool update_tips)
+    {
+        flushRenderLoading(true/*launching*/);
+        const core::dimension2du old_size = irr_driver->getFrameSize();
+        g_driver->beginScene(true, true, video::SColor(255,100,101,140));
+        renderLoading(clear_icons, true/*launching*/, update_tips);
+        g_driver->endScene();
+        flushRenderLoading(true/*launching*/);
+
+        if (irr_driver->getFrameSize() != old_size)
+        {
+            g_driver->beginScene(true, true, video::SColor(255,100,101,140));
+            renderLoading(false/*clear_icons*/, true/*launching*/,
+                false/*update_tips*/);
+            g_driver->endScene();
+        }
+    }   // renderLaunchFrame
+
+    // -----------------------------------------------------------------------
     void init(IrrlichtDevice* device_a, IVideoDriver* driver_a,
               AbstractStateManager* state_manager, bool loading)
     {
@@ -1197,10 +1222,7 @@ namespace GUIEngine
 
         if (loading)
         {
-            g_device->getVideoDriver()
-                    ->beginScene(true, true, video::SColor(255,100,101,140));
-            renderLoading(true, true);
-            g_device->getVideoDriver()->endScene();
+            renderLaunchFrame(true/*clear_icons*/, true/*update_tips*/);
         }
     }   // init
 
@@ -1634,11 +1656,7 @@ namespace GUIEngine
         {
             g_loading_icons.push_back(icon);
 
-            g_device->getVideoDriver()
-                    ->beginScene(true, true, video::SColor(255,100,101,140));
-            renderLoading(false, true, false);
-            g_device->getVideoDriver()->endScene();
-            GUIEngine::flushRenderLoading(true/*launching*/);
+            renderLaunchFrame(false/*clear_icons*/, false/*update_tips*/);
         }
         else
         {
