@@ -1318,7 +1318,11 @@ namespace GUIEngine
         {
             cur_screen_size.Width = getCurrentScreen()->getWidth();
             cur_screen_size.Height = getCurrentScreen()->getHeight();
-            if (screen_size != cur_screen_size)
+            // The safe area padding can change without the size, for example
+            // when a phone is rotated by 180 degrees. A cached screen keeps
+            // the padding it was laid out with until it is shown again.
+            if (screen_size != cur_screen_size ||
+                getCurrentScreen()->hasPaddingChanged())
                 getCurrentScreen()->onResize();
         }
 

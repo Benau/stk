@@ -115,6 +115,11 @@ namespace GUIEngine
 
         unsigned m_width, m_height;
 
+        /** The left and right safe area padding the widgets were laid out
+         *  with, to notice a change of the padding alone (180 degree
+         *  rotation of a phone) for screens that were not shown then. */
+        int m_left_padding, m_right_padding;
+
         friend class Skin;
 
         std::string m_filename;
@@ -293,6 +298,10 @@ namespace GUIEngine
         virtual int getWidth() { return m_width; }
 
         virtual int getHeight() { return m_height; }
+
+        /** \return whether the safe area padding differs from the one the
+         *  widgets were laid out with */
+        bool hasPaddingChanged() const;
 
         /**
          * \brief Override this if you need to be notified of player actions

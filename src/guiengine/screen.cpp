@@ -37,6 +37,7 @@ using namespace gui;
 using namespace GUIEngine;
 
 #include <assert.h>
+#include <IrrlichtDevice.h>
 
 // -----------------------------------------------------------------------------
 /**
@@ -58,6 +59,8 @@ Screen::Screen(const char* file, bool pause_race)
     m_update_in_background = false;
     m_width = irr_driver->getActualScreenSize().Width;
     m_height = irr_driver->getActualScreenSize().Height;
+    m_left_padding = irr_driver->getDevice()->getLeftPadding();
+    m_right_padding = irr_driver->getDevice()->getRightPadding();
 }   // Screen
 
 // -----------------------------------------------------------------------------
@@ -72,6 +75,8 @@ Screen::Screen(bool pause_race)
     m_render_3d    = false;
     m_pause_race   = pause_race;
     m_update_in_background = false;
+    m_width = m_height = 0;
+    m_left_padding = m_right_padding = 0;
 }   // Screen
 
 // -----------------------------------------------------------------------------
@@ -234,11 +239,20 @@ void Screen::onResize()
 {
     m_width = irr_driver->getActualScreenSize().Width;
     m_height = irr_driver->getActualScreenSize().Height;
+    m_left_padding = irr_driver->getDevice()->getLeftPadding();
+    m_right_padding = irr_driver->getDevice()->getRightPadding();
 
     calculateLayout();
 
     resizeWidgetsRecursively(m_widgets);
 }   // onResize
+
+// -----------------------------------------------------------------------------
+bool Screen::hasPaddingChanged() const
+{
+    return m_left_padding != irr_driver->getDevice()->getLeftPadding() ||
+        m_right_padding != irr_driver->getDevice()->getRightPadding();
+}   // hasPaddingChanged
 
 // -----------------------------------------------------------------------------
 
