@@ -184,7 +184,14 @@ void OptionsScreenDisplay::configResolutionsList()
     if (res == NULL)
         return;
 
+#ifdef MOBILE_STK
+    // The size can't be chosen on mobile devices, and the list of video modes
+    // is only created at startup. It can have a different size than the
+    // current one if the device was rotated or unfolded since then
+    bool is_fullscreen_desktop = true;
+#else
     bool is_fullscreen_desktop = GE::getGEConfig()->m_fullscreen_desktop;
+#endif
 
     res->clearItems();
 
