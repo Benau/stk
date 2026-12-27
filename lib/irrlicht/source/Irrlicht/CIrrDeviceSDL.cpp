@@ -203,6 +203,18 @@ CIrrDeviceSDL::CIrrDeviceSDL(const SIrrlichtCreationParameters& param)
 #ifdef IOS_STK
 	SDL_SetEventFilter(handle_app_event, NULL);
 #endif
+#ifdef MOBILE_STK
+	// The size given to the constructor is the desktop size, which is read
+	// before the iOS scene is rotated to landscape, and can be larger than the
+	// window in Android multi-window. SDL may send no event for the real size
+	// (or setting the iOS filter discards it), so read it here, otherwise
+	// touches and the safe area are scaled wrongly
+	int real_width = 0;
+	int real_height = 0;
+	SDL_GetWindowSize(Window, &real_width, &real_height);
+	if (real_width > 0 && real_height > 0)
+		handleNewSize(real_width, real_height);
+#endif
 }
 
 
