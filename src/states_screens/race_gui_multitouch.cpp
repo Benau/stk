@@ -196,10 +196,7 @@ void RaceGUIMultitouch::createRaceGUI()
 
     const float scale = UserConfigParams::m_multitouch_scale;
 
-    int w = irr_driver->getActualScreenSize().Width;
-    if (w - irr_driver->getDevice()->getRightPadding() > 0)
-        w -= irr_driver->getDevice()->getRightPadding();
-
+    const int screen_w = irr_driver->getActualScreenSize().Width;
     const int h = irr_driver->getActualScreenSize().Height;
     const float btn_size = 0.125f * h * scale;
     const float btn2_size = 0.35f * h * scale;
@@ -212,27 +209,45 @@ void RaceGUIMultitouch::createRaceGUI()
     const float margin_small = small_ratio * margin;
     const float col_small_size = small_ratio * col_size;
 
-    float left_padding = 0.0f;
-    if (irr_driver->getDevice()->getLeftPadding() > 0)
-        left_padding = irr_driver->getDevice()->getLeftPadding();
-
-    float first_column_x = w - 2 * col_size;
-    float second_column_x = w - 1 * col_size;
+    // The safe area padding is the fallback when the platform doesn't report
+    // the display cutout rects (old OS). With rects only the controls whose
+    // rows overlap a cutout move away from it: a camera hole at the top in
+    // landscape doesn't push the steering wheel at the bottom as far as the
+    // whole padding did.
+    const int left_fallback = irr_driver->getDevice()->getLeftPadding();
+    const int right_fallback = irr_driver->getDevice()->getRightPadding();
     float steering_wheel_margin = 0.6f * margin;
-    float steering_wheel_x = steering_wheel_margin;
-    steering_wheel_x += left_padding;
     float steering_wheel_y = h - steering_wheel_margin - btn2_size;
     float steering_accel_margin = margin;
-    float steering_accel_x = steering_accel_margin;
-    steering_accel_x += left_padding;
     float steering_accel_y = h - steering_accel_margin - btn2_size;
+
+    const int col_top = int(h - 2 * col_size);
+    const int col_left = irr_driver->getLeftCutoutInset(col_top, h,
+        left_fallback);
+    const int col_right = irr_driver->getRightCutoutInset(col_top, h,
+        right_fallback);
+    const int wheel_left = irr_driver->getLeftCutoutInset(int(steering_wheel_y),
+        int(steering_wheel_y + btn2_size), left_fallback);
+    const int accel_left = irr_driver->getLeftCutoutInset(int(steering_accel_y),
+        int(steering_accel_y + btn2_size), left_fallback);
+    const int wheel_right = irr_driver->getRightCutoutInset(int(steering_wheel_y),
+        int(steering_wheel_y + btn2_size), right_fallback);
+    const int accel_right = irr_driver->getRightCutoutInset(int(steering_accel_y),
+        int(steering_accel_y + btn2_size), right_fallback);
+
+    float first_column_x = screen_w - col_right - 2 * col_size;
+    float second_column_x = screen_w - col_right - 1 * col_size;
+    float steering_wheel_x = steering_wheel_margin + wheel_left;
+    float steering_accel_x = steering_accel_margin + accel_left;
 
     if (UserConfigParams::m_multitouch_inverted)
     {
-        first_column_x = margin + 1 * col_size + left_padding;
-        second_column_x = margin + left_padding;
-        steering_wheel_x = w - btn2_size - steering_wheel_margin;
-        steering_accel_x = w - btn2_size / 2 - steering_accel_margin;
+        first_column_x = margin + 1 * col_size + col_left;
+        second_column_x = margin + col_left;
+        steering_wheel_x = screen_w - wheel_right - btn2_size -
+            steering_wheel_margin;
+        steering_accel_x = screen_w - accel_right - btn2_size / 2 -
+            steering_accel_margin;
     }
 
     m_height = (unsigned int)(2 * col_size + margin / 2);

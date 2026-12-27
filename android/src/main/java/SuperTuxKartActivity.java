@@ -56,6 +56,8 @@ import android.util.DisplayMetrics;
 
 import java.io.InputStream;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 
 import org.minidns.hla.DnssecResolverApi;
@@ -103,6 +105,9 @@ public class SuperTuxKartActivity extends SDLActivity
     private volatile float m_bottom_padding;
     private volatile float m_left_padding;
     private volatile float m_right_padding;
+    // Display cutout rects as left, top, right, bottom pixels per rect, in
+    // the window coordinates of the current rotation
+    private volatile int[] m_cutout_rects = new int[0];
     private AtomicInteger m_keyboard_height;
     private AtomicInteger m_moved_height;
     // Set by the native code once the native methods below are registered
@@ -320,6 +325,7 @@ public class SuperTuxKartActivity extends SDLActivity
         m_bottom_y = 0;
         m_top_padding = m_bottom_padding = m_left_padding = m_right_padding =
             0.0f;
+        m_cutout_rects = new int[0];
         final View root = getWindow().getDecorView().findViewById(
             android.R.id.content);
         root.getViewTreeObserver().addOnGlobalLayoutListener(new
@@ -508,6 +514,8 @@ public class SuperTuxKartActivity extends SDLActivity
     // ------------------------------------------------------------------------
     public float getRightPadding()                  { return m_right_padding; }
     // ------------------------------------------------------------------------
+    public int[] getCutoutRects()                    { return m_cutout_rects; }
+    // ------------------------------------------------------------------------
 
     public void showExtractProgress(final int progress)
     {
@@ -614,6 +622,7 @@ public class SuperTuxKartActivity extends SDLActivity
         if (insets == null)
             return;
         float top = 0.0f, bottom = 0.0f, left = 0.0f, right = 0.0f;
+        int[] rects = new int[0];
         DisplayCutout dc = insets.getDisplayCutout();
         if (dc != null)
         {
@@ -621,14 +630,28 @@ public class SuperTuxKartActivity extends SDLActivity
             bottom = (float)dc.getBoundingRectBottom().height();
             left = (float)dc.getBoundingRectLeft().width();
             right = (float)dc.getBoundingRectRight().width();
+            // All cutout rects, for example a camera in the middle of an
+            // edge that menus don't need to avoid everywhere (API 28)
+            List<Rect> bounds = dc.getBoundingRects();
+            rects = new int[bounds.size() * 4];
+            for (int i = 0; i < bounds.size(); i++)
+            {
+                Rect r = bounds.get(i);
+                rects[i * 4] = r.left;
+                rects[i * 4 + 1] = r.top;
+                rects[i * 4 + 2] = r.right;
+                rects[i * 4 + 3] = r.bottom;
+            }
         }
         if (top == m_top_padding && bottom == m_bottom_padding &&
-            left == m_left_padding && right == m_right_padding)
+            left == m_left_padding && right == m_right_padding &&
+            Arrays.equals(rects, m_cutout_rects))
             return;
         m_top_padding = top;
         m_bottom_padding = bottom;
         m_left_padding = left;
         m_right_padding = right;
+        m_cutout_rects = rects;
         // Before that STK will read them itself when it creates the window
         if (m_natives_registered)
             handleDisplayCutout();

@@ -946,6 +946,7 @@ begin:
 #endif
 #if defined(ANDROID) || defined(IOS_STK)
     m_screen_padding = getScreenPadding();
+    m_screen_cutouts = m_device->getCutoutRects();
 #endif
     if (GUIEngine::isNoGraphics())
         return;
@@ -2205,6 +2206,57 @@ core::recti IrrDriver::getScreenPadding() const
 #endif
 
 // --------------------------------------------------------------------------------------------
+/** Returns the inset a control spanning the rows [y0, y1] needs on the left
+ *  side because of display cutouts (camera holes, notches) overlapping it.
+ *  A camera at the top of the screen in landscape doesn't move a control at
+ *  the bottom as far right as the whole safe area padding did. Only cutouts
+ *  at the left side count, which means the gap to the edge is not larger than
+ *  the shorter side of the cutout: a camera at the bottom or a wide notch at
+ *  the top further inside the screen would push the control far away. When
+ *  the platform reports no rects (old OS) the fallback is returned. */
+int IrrDriver::getLeftCutoutInset(int y0, int y1, int fallback)
+{
+#if defined(ANDROID) || defined(IOS_STK)
+    const std::vector<core::recti>& cutouts = m_device->getCutoutRects();
+    if (cutouts.empty())
+        return fallback;
+    int inset = 0;
+    for (const core::recti& r : cutouts)
+    {
+        if (r.UpperLeftCorner.X <= std::min(r.getWidth(), r.getHeight()) &&
+            r.UpperLeftCorner.Y < y1 && r.LowerRightCorner.Y > y0)
+            inset = std::max(inset, r.LowerRightCorner.X);
+    }
+    return inset;
+#else
+    return fallback;
+#endif
+}   // getLeftCutoutInset
+
+// --------------------------------------------------------------------------------------------
+/** Same as getLeftCutoutInset for controls at the right edge. */
+int IrrDriver::getRightCutoutInset(int y0, int y1, int fallback)
+{
+#if defined(ANDROID) || defined(IOS_STK)
+    const std::vector<core::recti>& cutouts = m_device->getCutoutRects();
+    if (cutouts.empty())
+        return fallback;
+    const int screen_w = (int)m_actual_screen_size.Width;
+    int inset = 0;
+    for (const core::recti& r : cutouts)
+    {
+        if (screen_w - r.LowerRightCorner.X <=
+            std::min(r.getWidth(), r.getHeight()) &&
+            r.UpperLeftCorner.Y < y1 && r.LowerRightCorner.Y > y0)
+            inset = std::max(inset, screen_w - r.UpperLeftCorner.X);
+    }
+    return inset;
+#else
+    return fallback;
+#endif
+}   // getRightCutoutInset
+
+// --------------------------------------------------------------------------------------------
 void IrrDriver::handleWindowResize()
 {
     // This will allow main menu auto resize if missed a resize event
@@ -2229,7 +2281,9 @@ void IrrDriver::handleWindowResize()
     // the orientation, for example when iPhone Duo is folded or the phone is
     // rotated by 180 degrees
     const core::recti new_padding = getScreenPadding();
-    screen_padding_changed = m_screen_padding != new_padding;
+    const std::vector<core::recti>& new_cutouts = m_device->getCutoutRects();
+    screen_padding_changed = m_screen_padding != new_padding ||
+        m_screen_cutouts != new_cutouts;
 #endif
     const core::dimension2du& new_size = m_video_driver->getCurrentRenderTargetSize();
     if (m_actual_screen_size != new_size ||
@@ -2243,6 +2297,7 @@ void IrrDriver::handleWindowResize()
         m_screen_orientation = new_orientation;
 #if defined(ANDROID) || defined(IOS_STK)
         m_screen_padding = new_padding;
+        m_screen_cutouts = new_cutouts;
 #endif
         m_actual_screen_size = new_size;
         UserConfigParams::m_width = m_actual_screen_size.Width;

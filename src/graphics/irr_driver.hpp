@@ -142,6 +142,13 @@ public:
 
     video::SColorf getAmbientLight() const;
 
+    /** \return how far a control spanning the rows [y0, y1] has to stay away
+     *  from the left or right edge of the screen because of display cutouts
+     *  (camera holes, notches). Returns fallback when the platform reports
+     *  no cutout rects (old OS), so the whole side padding is kept then. */
+    int getLeftCutoutInset(int y0, int y1, int fallback);
+    int getRightCutoutInset(int y0, int y1, int fallback);
+
 
 
 private:
@@ -151,6 +158,8 @@ private:
      *  current layout. */
     core::recti           m_screen_padding;
     core::recti           getScreenPadding() const;
+    /** The display cutout rects of the current layout */
+    std::vector<core::recti> m_screen_cutouts;
 #endif
     std::vector<VideoMode> m_modes;
 

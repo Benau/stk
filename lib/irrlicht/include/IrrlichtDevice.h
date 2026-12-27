@@ -15,6 +15,7 @@
 #include "IVideoModeList.h"
 #include "ITimer.h"
 #include "IOSOperator.h"
+#include <vector>
 
 namespace irr
 {
@@ -318,6 +319,14 @@ namespace irr
 		virtual s32 getBottomPadding() { return 0; }
 		virtual s32 getLeftPadding() { return 0; }
 		virtual s32 getRightPadding() { return 0; }
+		/** \return the rects of the display cutouts (camera holes, notches)
+		 *  in render pixels. Empty when the platform reports none, callers
+		 *  then fall back to the four padding values. */
+		virtual const std::vector<core::recti>& getCutoutRects()
+		{
+			static const std::vector<core::recti> empty;
+			return empty;
+		}
 		virtual f32 getNativeScaleX() const { return 1.0f; }
 		virtual f32 getNativeScaleY() const { return 1.0f; }
 		virtual void setWindowMinimumSize(u32 width, u32 height) {}

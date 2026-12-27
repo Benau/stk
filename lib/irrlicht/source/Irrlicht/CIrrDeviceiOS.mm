@@ -57,6 +57,43 @@ extern "C" void init_objc(SDL_SysWMinfo* info, float* top, float* bottom, float*
     }
 }
 
+// Returns the occlusion regions (camera holes, Dynamic Island) of the SDL
+// view in points, as x, y, width, height. Only available since iOS 27.1, older
+// versions return 0 and STK falls back to the safe area padding.
+extern "C" int init_objc_cutouts(SDL_SysWMinfo* info, float* rects,
+                                 int max_rects)
+{
+#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1
+    if (@available(iOS 27.1, *))
+    {
+        UIWindow* window = info->info.uikit.window;
+        if (window == nil)
+            return 0;
+        // The SDL view fills the window, so its coordinates are the window's
+        UIView* view = window.rootViewController.view;
+        if (view == nil)
+            view = window;
+        NSArray<UIViewReservedRegion*>* regions =
+            [view reservedRegionsOfKind:[UIViewReservedRegionKind occlusionRegionKind]
+                options:UIViewReservedRegionQueryOptionsIncludeInactive];
+        int count = 0;
+        for (UIViewReservedRegion* region in regions)
+        {
+            if (count >= max_rects)
+                break;
+            CGRect frame = region.frame;
+            rects[count * 4] = (float)frame.origin.x;
+            rects[count * 4 + 1] = (float)frame.origin.y;
+            rects[count * 4 + 2] = (float)CGRectGetMaxX(frame);
+            rects[count * 4 + 3] = (float)CGRectGetMaxY(frame);
+            count++;
+        }
+        return count;
+    }
+#endif
+    return 0;
+}
+
 extern "C" void detectRayQuery();
 #ifdef main
 #undef main

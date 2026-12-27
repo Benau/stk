@@ -205,6 +205,49 @@ exit:
     env->DeleteLocalRef(activity);
 }
 
+// Copies the display cutout rects (left, top, right, bottom in pixels per
+// rect) into rects and returns the number of rects, at most max_rects.
+extern "C" int Android_initCutoutRects(float* rects, int max_rects)
+{
+    JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+    if (!env)
+        return 0;
+    jobject activity = (jobject)SDL_AndroidGetActivity();
+    if (!activity)
+        return 0;
+    jclass class_native_activity = env->GetObjectClass(activity);
+    if (class_native_activity == NULL)
+    {
+        env->DeleteLocalRef(activity);
+        return 0;
+    }
+    int count = 0;
+    jmethodID method = env->GetMethodID(class_native_activity,
+        "getCutoutRects", "()[I");
+    if (method != NULL)
+    {
+        jintArray array = (jintArray)env->CallObjectMethod(activity, method);
+        if (array != NULL)
+        {
+            jsize length = env->GetArrayLength(array);
+            jint* values = env->GetIntArrayElements(array, NULL);
+            if (values != NULL)
+            {
+                count = length / 4;
+                if (count > max_rects)
+                    count = max_rects;
+                for (int i = 0; i < count * 4; i++)
+                    rects[i] = (float)values[i];
+                env->ReleaseIntArrayElements(array, values, JNI_ABORT);
+            }
+            env->DeleteLocalRef(array);
+        }
+    }
+    env->DeleteLocalRef(class_native_activity);
+    env->DeleteLocalRef(activity);
+    return count;
+}   // Android_initCutoutRects
+
 bool Android_isHardwareKeyboardConnected()
 {
     JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();

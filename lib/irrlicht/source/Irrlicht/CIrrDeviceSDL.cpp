@@ -58,12 +58,41 @@ extern "C" void init_objc(SDL_SysWMinfo* info, float* top, float* bottom, float*
 extern "C" void enable_momentum_scroll();
 extern "C" int handle_app_event(void* userdata, SDL_Event* event);
 extern "C" void Android_initDisplayCutout(float* top, float* bottom, float* left, float* right);
+#ifdef IOS_STK
+extern "C" int init_objc_cutouts(SDL_SysWMinfo* info, float* rects,
+                                 int max_rects);
+#endif
+#ifdef ANDROID
+extern "C" int Android_initCutoutRects(float* rects, int max_rects);
+#endif
 extern "C" bool Android_displayCutoutChanged();
 extern "C" int Android_disablePadding();
 extern "C" void Android_initDisablePadding();
 
 namespace irr
 {
+//! Read the display cutout rects from the platform, in its native units
+void CIrrDeviceSDL::updateCutoutRects()
+{
+	CutoutRectsRaw.clear();
+	float rects[32];
+	int count = 0;
+#ifdef IOS_STK
+	if (Window)
+		count = init_objc_cutouts(&Info, rects, 8);
+#endif
+#ifdef ANDROID
+	count = Android_initCutoutRects(rects, 8);
+#endif
+	(void)rects;
+	(void)count;
+	for (int i = 0; i < count; i++)
+	{
+		const float* r = rects + i * 4;
+		CutoutRectsRaw.push_back(core::rectf(r[0], r[1], r[2], r[3]));
+	}
+}   // updateCutoutRects
+
 //! constructor
 CIrrDeviceSDL::CIrrDeviceSDL(const SIrrlichtCreationParameters& param)
 	: CIrrDeviceStub(param),
@@ -148,10 +177,12 @@ CIrrDeviceSDL::CIrrDeviceSDL(const SIrrlichtCreationParameters& param)
 #endif
 #ifdef IOS_STK
 			init_objc(&Info, &TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
+			updateCutoutRects();
 #endif
 #ifdef ANDROID
 			Android_initDisablePadding();
 			Android_initDisplayCutout(&TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
+			updateCutoutRects();
 #endif
 			core::stringc sdlversion = "Compiled SDL Version ";
 			sdlversion += Info.version.major;
@@ -1040,13 +1071,19 @@ bool CIrrDeviceSDL::run()
 	// The safe area changes when the window is resized or rotated, see
 	// IrrDriver::handleWindowResize
 	if (Window)
+	{
 		init_objc(&Info, &TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
+		updateCutoutRects();
+	}
 #endif
 #ifdef ANDROID
 	// Same for the display cutout, for example when a foldable is rotated or
 	// folded
 	if (Android_displayCutoutChanged())
+	{
 		Android_initDisplayCutout(&TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
+		updateCutoutRects();
+	}
 #endif
 
 	return !Close;
@@ -1669,6 +1706,24 @@ s32 CIrrDeviceSDL::getRightPadding()
 	return RightPadding * getNativeScaleX();
 #endif
 }
+
+
+const std::vector<core::recti>& CIrrDeviceSDL::getCutoutRects()
+{
+	// Scaled when read, like the padding: at creation the video driver does
+	// not exist yet so the native scale is not known then
+	CutoutRects.clear();
+	const f32 scale_x = getNativeScaleX();
+	const f32 scale_y = getNativeScaleY();
+	for (const core::rectf& r : CutoutRectsRaw)
+	{
+		CutoutRects.push_back(core::recti((s32)(r.UpperLeftCorner.X * scale_x),
+			(s32)(r.UpperLeftCorner.Y * scale_y),
+			(s32)(r.LowerRightCorner.X * scale_x),
+			(s32)(r.LowerRightCorner.Y * scale_y)));
+	}
+	return CutoutRects;
+}   // getCutoutRects
 
 
 void CIrrDeviceSDL::createGUIAndVulkanScene()
