@@ -50,10 +50,16 @@ extern "C" void init_objc(SDL_SysWMinfo* info, float* top, float* bottom, float*
 {
     if (@available(iOS 11.0, *))
     {
-        *top = info->info.uikit.window.safeAreaInsets.top,
-        *bottom = info->info.uikit.window.safeAreaInsets.bottom,
-        *left = info->info.uikit.window.safeAreaInsets.left,
-        *right = info->info.uikit.window.safeAreaInsets.right;
+        UIWindow* window = info->info.uikit.window;
+        // The SDL view can be smaller than the window (letterboxed when it is
+        // taller than wide), so read the insets of the view, not the window
+        UIView* view = window.rootViewController.view;
+        if (view == nil)
+            view = window;
+        *top = view.safeAreaInsets.top;
+        *bottom = view.safeAreaInsets.bottom;
+        *left = view.safeAreaInsets.left;
+        *right = view.safeAreaInsets.right;
     }
 }
 
@@ -69,7 +75,8 @@ extern "C" int init_objc_cutouts(SDL_SysWMinfo* info, float* rects,
         UIWindow* window = info->info.uikit.window;
         if (window == nil)
             return 0;
-        // The SDL view fills the window, so its coordinates are the window's
+        // The regions are returned in the coordinates of the SDL view, which
+        // may be smaller than the window (letterboxed)
         UIView* view = window.rootViewController.view;
         if (view == nil)
             view = window;
@@ -109,5 +116,10 @@ int main(int argc, char *argv[])
     detectRayQuery();
     // Set before starting uikit
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#ifdef SDL_HINT_IOS_LETTERBOX
+    // Keep the game in a landscape layout in a window that is taller than
+    // wide (an unfolded foldable held upright, Split View on iPad)
+    SDL_SetHint(SDL_HINT_IOS_LETTERBOX, "1");
+#endif
     return SDL_UIKitRunApp(argc, argv, ios_main);
 }
