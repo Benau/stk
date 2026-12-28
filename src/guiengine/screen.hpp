@@ -120,6 +120,10 @@ namespace GUIEngine
          *  rotation of a phone) for screens that were not shown then. */
         int m_left_padding, m_right_padding;
 
+        /** The space left free for the window buttons of the system when the
+         *  widgets were laid out, see LayoutManager::applyCoords. */
+        int m_window_controls_inset;
+
         friend class Skin;
 
         std::string m_filename;
@@ -299,8 +303,8 @@ namespace GUIEngine
 
         virtual int getHeight() { return m_height; }
 
-        /** \return whether the safe area padding differs from the one the
-         *  widgets were laid out with */
+        /** \return whether the safe area padding or the space of the window
+         *  buttons differs from the one the widgets were laid out with */
         bool hasPaddingChanged() const;
 
         /**

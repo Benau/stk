@@ -327,6 +327,10 @@ namespace irr
 			static const std::vector<core::recti> empty;
 			return empty;
 		}
+		/** \return the space in render pixels which the window buttons of the
+		 *  system (close, minimize...) need at the left side of the top of the
+		 *  screen when they are drawn over it, or 0. */
+		virtual s32 getWindowControlsInset() { return 0; }
 		virtual f32 getNativeScaleX() const { return 1.0f; }
 		virtual f32 getNativeScaleY() const { return 1.0f; }
 		virtual void setWindowMinimumSize(u32 width, u32 height) {}

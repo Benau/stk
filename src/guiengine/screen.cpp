@@ -61,6 +61,8 @@ Screen::Screen(const char* file, bool pause_race)
     m_height = irr_driver->getActualScreenSize().Height;
     m_left_padding = irr_driver->getDevice()->getLeftPadding();
     m_right_padding = irr_driver->getDevice()->getRightPadding();
+    m_window_controls_inset =
+        irr_driver->getDevice()->getWindowControlsInset();
 }   // Screen
 
 // -----------------------------------------------------------------------------
@@ -77,6 +79,7 @@ Screen::Screen(bool pause_race)
     m_update_in_background = false;
     m_width = m_height = 0;
     m_left_padding = m_right_padding = 0;
+    m_window_controls_inset = 0;
 }   // Screen
 
 // -----------------------------------------------------------------------------
@@ -241,6 +244,8 @@ void Screen::onResize()
     m_height = irr_driver->getActualScreenSize().Height;
     m_left_padding = irr_driver->getDevice()->getLeftPadding();
     m_right_padding = irr_driver->getDevice()->getRightPadding();
+    m_window_controls_inset =
+        irr_driver->getDevice()->getWindowControlsInset();
 
     calculateLayout();
 
@@ -251,7 +256,9 @@ void Screen::onResize()
 bool Screen::hasPaddingChanged() const
 {
     return m_left_padding != irr_driver->getDevice()->getLeftPadding() ||
-        m_right_padding != irr_driver->getDevice()->getRightPadding();
+        m_right_padding != irr_driver->getDevice()->getRightPadding() ||
+        m_window_controls_inset !=
+        irr_driver->getDevice()->getWindowControlsInset();
 }   // hasPaddingChanged
 
 // -----------------------------------------------------------------------------

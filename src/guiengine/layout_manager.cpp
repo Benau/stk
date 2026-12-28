@@ -403,6 +403,32 @@ void LayoutManager::applyCoords(Widget* self, AbstractTopLevelContainer* topLeve
         const int max_height = atoi_p( self->m_properties[PROP_MAX_HEIGHT].c_str() );
         if (self->m_h > max_height) self->m_h = max_height;
     }
+
+    // ------ keep the back button away from the window buttons of the system
+    // On iPad they are drawn over the top left corner of a window. The button
+    // is either placed directly in the screen or in a row at the top of it,
+    // then the row starts further to the right.
+    if (parent == NULL && topLevelContainer->enableScreenPadding())
+    {
+        const int inset = irr_driver->getDevice()->getWindowControlsInset() -
+            (int)parent_x;
+        if (inset > 0)
+        {
+            if (self->m_properties[PROP_ID] == "back")
+                self->m_x += inset;
+            else if (self->getType() == WTYPE_DIV)
+            {
+                for (unsigned int i = 0; i < self->m_children.size(); i++)
+                {
+                    if (self->m_children[i].m_properties[PROP_ID] != "back")
+                        continue;
+                    self->m_x += inset;
+                    self->m_w -= inset;
+                    break;
+                }
+            }
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------

@@ -128,6 +128,8 @@ class MoltenVK;
 
 		virtual const std::vector<core::recti>& getCutoutRects();
 
+		virtual s32 getWindowControlsInset();
+
 		/** Reads the display cutout rects from the platform */
 		void updateCutoutRects();
 
@@ -299,6 +301,7 @@ class MoltenVK;
 		f32 BottomPadding;
 		f32 LeftPadding;
 		f32 RightPadding;
+		f32 WindowControlsInset;
 		/** Display cutout rects (left, top, right, bottom) as reported by the
 		 *  platform: points on iOS, pixels on Android. */
 		std::vector<core::rectf> CutoutRectsRaw;

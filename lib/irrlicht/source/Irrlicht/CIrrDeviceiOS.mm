@@ -89,6 +89,10 @@ extern "C" int init_objc_cutouts(SDL_SysWMinfo* info, float* rects,
             if (count >= max_rects)
                 break;
             CGRect frame = region.frame;
+            // For a moment after the start in full screen the whole top row of
+            // an iPad is reported, which isn't a cutout at the left or right
+            if (frame.size.width >= view.bounds.size.width)
+                continue;
             rects[count * 4] = (float)frame.origin.x;
             rects[count * 4 + 1] = (float)frame.origin.y;
             rects[count * 4 + 2] = (float)CGRectGetMaxX(frame);
@@ -99,6 +103,39 @@ extern "C" int init_objc_cutouts(SDL_SysWMinfo* info, float* rects,
     }
 #endif
     return 0;
+}
+
+// Returns the space in points which the close, minimize and zoom buttons of a
+// window on iPad need at the left side of the SDL view, or 0 if they aren't
+// over it: in full screen, or in the black area of a letterboxed window.
+extern "C" float init_objc_window_controls(SDL_SysWMinfo* info)
+{
+#if defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0
+    if (@available(iOS 26.0, *))
+    {
+        // Only windows which can be resized have the buttons
+        UIWindow* window = info->info.uikit.window;
+        if (window.windowScene.sizeRestrictions == nil)
+            return 0.0f;
+        UIView* view = window.rootViewController.view;
+        if (view == nil)
+            return 0.0f;
+        UIViewLayoutRegion* region = [UIViewLayoutRegion
+            safeAreaLayoutRegionWithCornerAdaptation:
+            UIViewLayoutRegionAdaptivityAxisHorizontal];
+        const CGFloat inset = [view edgeInsetsForLayoutRegion:region].left -
+            view.safeAreaInsets.left;
+        // Without the buttons it is only the inset for the rounded corner,
+        // which is much smaller than the buttons (41 points)
+        if (inset < 41.0)
+            return 0.0f;
+        // This is the space for the small buttons. They become 60 points wider
+        // at the right as long as they are used, which is not reported by the
+        // system and covers the content of other apps too
+        return (float)(view.safeAreaInsets.left + inset);
+    }
+#endif
+    return 0.0f;
 }
 
 extern "C" void detectRayQuery();

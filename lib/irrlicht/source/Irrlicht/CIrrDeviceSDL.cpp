@@ -61,6 +61,7 @@ extern "C" void Android_initDisplayCutout(float* top, float* bottom, float* left
 #ifdef IOS_STK
 extern "C" int init_objc_cutouts(SDL_SysWMinfo* info, float* rects,
                                  int max_rects);
+extern "C" float init_objc_window_controls(SDL_SysWMinfo* info);
 #endif
 #ifdef ANDROID
 extern "C" int Android_initCutoutRects(float* rects, int max_rects);
@@ -100,6 +101,7 @@ CIrrDeviceSDL::CIrrDeviceSDL(const SIrrlichtCreationParameters& param)
 	MouseX(0), MouseY(0), MouseButtonStates(0),
 	Width(param.WindowSize.Width), Height(param.WindowSize.Height),
 	TopPadding(0), BottomPadding(0), LeftPadding(0), RightPadding(0),
+	WindowControlsInset(0),
 	WindowHasFocus(false), WindowMinimized(false),
 	Resizable(false), AccelerometerIndex(-1), AccelerometerInstance(-1),
 	GyroscopeIndex(-1), GyroscopeInstance(-1)
@@ -1074,6 +1076,7 @@ bool CIrrDeviceSDL::run()
 	{
 		init_objc(&Info, &TopPadding, &BottomPadding, &LeftPadding, &RightPadding);
 		updateCutoutRects();
+		WindowControlsInset = init_objc_window_controls(&Info);
 	}
 #endif
 #ifdef ANDROID
@@ -1706,6 +1709,12 @@ s32 CIrrDeviceSDL::getRightPadding()
 	return RightPadding * getNativeScaleX();
 #endif
 }
+
+
+s32 CIrrDeviceSDL::getWindowControlsInset()
+{
+	return (s32)(WindowControlsInset * getNativeScaleX());
+}   // getWindowControlsInset
 
 
 const std::vector<core::recti>& CIrrDeviceSDL::getCutoutRects()
