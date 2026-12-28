@@ -572,7 +572,7 @@ void RaceGUI::drawGlobalMiniMap()
     {
         float max_scale = 1.3f;
                                                       
-        if (UserConfigParams::m_multitouch_scale > max_scale)
+        if (m_multitouch_gui->getScale() > max_scale)
             return;
     }
 

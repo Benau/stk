@@ -177,6 +177,20 @@ void RaceGUIMultitouch::init()
 }
 
 //-----------------------------------------------------------------------------
+/** Returns the scale of the multitouch controls. Their size depends on the
+ *  height of the screen, so they would be too close together if it is narrower
+ *  than 4:3 (for example a square). There the scale is reduced to keep the
+ *  same part of the width free as in 4:3, wider screens use the scale of the
+ *  user.
+ */
+float RaceGUIMultitouch::getScale() const
+{
+    const core::dimension2du& size = irr_driver->getActualScreenSize();
+    const float ratio = (float)(size.Width * 3) / (float)(size.Height * 4);
+    return UserConfigParams::m_multitouch_scale * std::min(ratio, 1.0f);
+}   // getScale
+
+//-----------------------------------------------------------------------------
 /** Determines the look of multitouch race GUI interface
  */
 void RaceGUIMultitouch::createRaceGUI()
@@ -194,7 +208,7 @@ void RaceGUIMultitouch::createRaceGUI()
         m_device->activateGyroscope();
     }
 
-    const float scale = UserConfigParams::m_multitouch_scale;
+    const float scale = getScale();
 
     const int screen_w = irr_driver->getActualScreenSize().Width;
     const int h = irr_driver->getActualScreenSize().Height;
@@ -204,10 +218,11 @@ void RaceGUIMultitouch::createRaceGUI()
     const float margin_top = 0.3f * h;
     const float col_size = (btn_size + margin);
 
-    const float small_ratio = 0.75f;
-    const float btn_small_size = small_ratio * btn_size;
-    const float margin_small = small_ratio * margin;
-    const float col_small_size = small_ratio * col_size;
+    // The small buttons at the top have enough space in a narrow screen
+    const float small_scale = 0.75f * UserConfigParams::m_multitouch_scale;
+    const float btn_small_size = 0.125f * h * small_scale;
+    const float margin_small = 0.075f * h * small_scale;
+    const float col_small_size = btn_small_size + margin_small;
 
     // The safe area padding is the fallback when the platform doesn't report
     // the display cutout rects (old OS). With rects only the controls whose
@@ -294,16 +309,17 @@ void RaceGUIMultitouch::createSpectatorGUI()
     if (m_device == NULL)
         return;
         
-    const float scale = UserConfigParams::m_multitouch_scale;
+    const float scale = getScale();
 
     const int h = irr_driver->getActualScreenSize().Height;
     const float btn_size = 0.125f * h * scale;
     const float margin = 0.075f * h * scale;
     const float margin_top = 0.3f * h;
 
-    const float small_ratio = 0.75f;
-    const float btn_small_size = small_ratio * btn_size;
-    const float margin_small = small_ratio * margin;
+    // The small buttons at the top have enough space in a narrow screen
+    const float small_scale = 0.75f * UserConfigParams::m_multitouch_scale;
+    const float btn_small_size = 0.125f * h * small_scale;
+    const float margin_small = 0.075f * h * small_scale;
     
     m_height = (unsigned int)(btn_size + 2 * margin);
     
@@ -540,7 +556,7 @@ void RaceGUIMultitouch::draw(const AbstractKart* kart,
             if (button->type == MultitouchButtonType::BUTTON_NITRO &&
                 m_race_gui != NULL)
             {
-                float scale = UserConfigParams::m_multitouch_scale *
+                float scale = getScale() *
                     (float)(irr_driver->getActualScreenSize().Height) / 760.0f;
 
                 m_race_gui->drawEnergyMeter(int(button->x + button->width * 1.15f),
@@ -558,7 +574,7 @@ void RaceGUIMultitouch::draw(const AbstractKart* kart,
                                     (int)(button->y),
                                     (int)(button->x + button->width/2),
                                     (int)(button->y + button->height/2));
-                font->setScale(UserConfigParams::m_multitouch_scale);
+                font->setScale(getScale());
                 font->setBlackBorder(true);
                 font->draw(core::stringw(kart->getPowerup()->getNum()), pos,
                            video::SColor(255, 255, 255, 255));

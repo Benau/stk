@@ -76,6 +76,7 @@ public:
     void draw(const AbstractKart* kart, const core::recti &viewport,
               const core::vector2df &scaling);
                                 
+    float getScale() const;
     unsigned int getHeight() {return m_height;}
     bool isSpectatorMode() {return m_is_spectator_mode;}
     void setGuiAction(bool enabled = true) {m_gui_action = enabled;}
