@@ -56,6 +56,7 @@ using namespace irr;
 #include "network/protocols/client_lobby.hpp"
 #include "race/race_manager.hpp"
 #include "states_screens/race_gui_multitouch.hpp"
+#include "tracks/graph.hpp"
 #include "tracks/track.hpp"
 #include "tracks/track_object_manager.hpp"
 #include "utils/constants.hpp"
@@ -476,6 +477,10 @@ void RaceGUI::drawGlobalTimer()
         pos -= core::vector2d<s32>(0, pos.LowerRightCorner.Y / 2);
         pos += core::vector2d<s32>(0, irr_driver->getActualScreenSize().Height - irr_driver->getSplitscreenWindow(0).getHeight());
     }
+    // The digits have some empty space above them
+    pos -= core::vector2d<s32>(irr_driver->getRightHUDShift(
+        pos.UpperLeftCorner.Y, pos.UpperLeftCorner.Y + m_font_height,
+        pos.UpperLeftCorner.Y + m_font_height / 4, 10), 0);
 
     gui::ScalableFont* font = (use_digit_font ? GUIEngine::getHighresDigitFont() : GUIEngine::getFont());
     font->setScale(1.0f);
@@ -549,6 +554,9 @@ void RaceGUI::drawLiveDifference()
                         irr_driver->getActualScreenSize().Height*7/100,
                         irr_driver->getActualScreenSize().Width,
                         irr_driver->getActualScreenSize().Height*11/100);
+    pos -= core::vector2d<s32>(irr_driver->getRightHUDShift(
+        pos.UpperLeftCorner.Y, pos.UpperLeftCorner.Y + m_font_height,
+        pos.UpperLeftCorner.Y + m_font_height / 4, 10), 0);
 
     gui::ScalableFont* font = GUIEngine::getHighresDigitFont();
     font->setScale(1.0f);
@@ -584,8 +592,29 @@ void RaceGUI::drawGlobalMiniMap()
     int upper_y = irr_driver->getActualScreenSize().Height - m_map_bottom - m_map_height;
     int lower_y = irr_driver->getActualScreenSize().Height - m_map_bottom;
 
-    core::rect<s32> dest(m_map_left, upper_y,
-                         m_map_left + m_map_width, lower_y);
+    // Move a map at the right side away from a camera hole or notch, but only
+    // if the track itself gets too close: it is aligned to the left and lower
+    // side of the map, and only its longer side fills the map
+    int map_left = m_map_left;
+    if (const Graph* graph = Graph::get())
+    {
+        const Vec3 size = graph->getBBMax() - graph->getBBMin();
+        const float longer_side = std::max(size.getX(), size.getZ());
+        if (longer_side > 0.0f)
+        {
+            const int right = m_map_left +
+                (int)(m_map_width * size.getX() / longer_side);
+            const int top = lower_y -
+                (int)(m_map_height * size.getZ() / longer_side);
+            const int screen_h = irr_driver->getActualScreenSize().Height;
+            const int y_edge = top < screen_h - lower_y ? top : lower_y;
+            map_left -= irr_driver->getRightHUDShift(top, lower_y, y_edge,
+                (int)irr_driver->getActualScreenSize().Width - right);
+        }
+    }
+
+    core::rect<s32> dest(map_left, upper_y,
+                         map_left + m_map_width, lower_y);
 
     track->drawMiniMap(dest);
 
@@ -603,9 +632,9 @@ void RaceGUI::drawGlobalMiniMap()
             track->mapPoint2MiniMap(Track::getCurrentTrack()->getRedFlag().getOrigin(),
                 &draw_at);
             core::rect<s32> rs(core::position2di(0, 0), m_red_flag->getSize());
-            core::rect<s32> rp(m_map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
+            core::rect<s32> rp(map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
                 lower_y   -(int)(draw_at.getY()+(m_minimap_player_size/2.2f)),
-                m_map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
+                map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
                 lower_y   -(int)(draw_at.getY()-(m_minimap_player_size/2.2f)));
             draw2DImage(m_red_flag, rp, rs, NULL, translucence, true);
         }
@@ -614,9 +643,9 @@ void RaceGUI::drawGlobalMiniMap()
 
         track->mapPoint2MiniMap(pos, &draw_at);
         core::rect<s32> rs(core::position2di(0, 0), m_red_flag->getSize());
-        core::rect<s32> rp(m_map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
+        core::rect<s32> rp(map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
                                  lower_y   -(int)(draw_at.getY()+(m_minimap_player_size/2.2f)),
-                                 m_map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
+                                 map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
                                  lower_y   -(int)(draw_at.getY()-(m_minimap_player_size/2.2f)));
         draw2DImage(m_red_flag, rp, rs, NULL, NULL, true);
 
@@ -625,9 +654,9 @@ void RaceGUI::drawGlobalMiniMap()
             track->mapPoint2MiniMap(Track::getCurrentTrack()->getBlueFlag().getOrigin(),
                 &draw_at);
             core::rect<s32> rs(core::position2di(0, 0), m_blue_flag->getSize());
-            core::rect<s32> rp(m_map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
+            core::rect<s32> rp(map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
                 lower_y   -(int)(draw_at.getY()+(m_minimap_player_size/2.2f)),
-                m_map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
+                map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
                 lower_y   -(int)(draw_at.getY()-(m_minimap_player_size/2.2f)));
             draw2DImage(m_blue_flag, rp, rs, NULL, translucence, true);
         }
@@ -637,9 +666,9 @@ void RaceGUI::drawGlobalMiniMap()
 
         track->mapPoint2MiniMap(pos, &draw_at);
         core::rect<s32> bs(core::position2di(0, 0), m_blue_flag->getSize());
-        core::rect<s32> bp(m_map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
+        core::rect<s32> bp(map_left+(int)(draw_at.getX()-(m_minimap_player_size/1.4f)),
                                  lower_y   -(int)(draw_at.getY()+(m_minimap_player_size/2.2f)),
-                                 m_map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
+                                 map_left+(int)(draw_at.getX()+(m_minimap_player_size/1.4f)),
                                  lower_y   -(int)(draw_at.getY()-(m_minimap_player_size/2.2f)));
         draw2DImage(m_blue_flag, bp, bs, NULL, NULL, true);
     }
@@ -692,9 +721,9 @@ void RaceGUI::drawGlobalMiniMap()
         int marker_half_size = (is_local
                                 ? m_minimap_player_size
                                 : m_minimap_ai_size                        )>>1;
-        core::rect<s32> position(m_map_left+(int)(draw_at.getX()-marker_half_size),
+        core::rect<s32> position(map_left+(int)(draw_at.getX()-marker_half_size),
                                  lower_y   -(int)(draw_at.getY()+marker_half_size),
-                                 m_map_left+(int)(draw_at.getX()+marker_half_size),
+                                 map_left+(int)(draw_at.getX()+marker_half_size),
                                  lower_y   -(int)(draw_at.getY()-marker_half_size));
 
         bool has_teams = (ctf_world || soccer_world);
@@ -759,9 +788,9 @@ void RaceGUI::drawGlobalMiniMap()
 
         core::rect<s32> source(core::position2di(0, 0), icon->getSize());
         int marker_half_size = m_minimap_player_size / 2;
-        core::rect<s32> position(m_map_left+(int)(draw_at.getX()-marker_half_size),
+        core::rect<s32> position(map_left+(int)(draw_at.getX()-marker_half_size),
                                  lower_y   -(int)(draw_at.getY()+marker_half_size),
-                                 m_map_left+(int)(draw_at.getX()+marker_half_size),
+                                 map_left+(int)(draw_at.getX()+marker_half_size),
                                  lower_y   -(int)(draw_at.getY()-marker_half_size));
 
         draw2DImage(icon, position, source, NULL, NULL, true);
@@ -774,9 +803,9 @@ void RaceGUI::drawGlobalMiniMap()
         track->mapPoint2MiniMap(soccer_world->getBallPosition(), &draw_at);
 
         core::rect<s32> source(core::position2di(0, 0), m_soccer_ball->getSize());
-        core::rect<s32> position(m_map_left+(int)(draw_at.getX()-(m_minimap_player_size/2.5f)),
+        core::rect<s32> position(map_left+(int)(draw_at.getX()-(m_minimap_player_size/2.5f)),
                                  lower_y   -(int)(draw_at.getY()+(m_minimap_player_size/2.5f)),
-                                 m_map_left+(int)(draw_at.getX()+(m_minimap_player_size/2.5f)),
+                                 map_left+(int)(draw_at.getX()+(m_minimap_player_size/2.5f)),
                                  lower_y   -(int)(draw_at.getY()-(m_minimap_player_size/2.5f)));
         draw2DImage(m_soccer_ball, position, source, NULL, NULL, true);
     }
@@ -1019,14 +1048,24 @@ void RaceGUI::drawSpeedEnergyRank(const AbstractKart* kart,
     int meter_width        = (int)(SPEEDWIDTH*min_ratio);
     int meter_height       = (int)(SPEEDWIDTH*min_ratio);
 
-    drawEnergyMeter(viewport.LowerRightCorner.X ,
-                    (int)(viewport.LowerRightCorner.Y),
+    int right = viewport.LowerRightCorner.X;
+    if (right == (int)irr_driver->getActualScreenSize().Width)
+    {
+        // The energy meter around the speedometer is the outer part. It is
+        // round, so it reaches its right end only above its lower half
+        const float gauge = 94.0f * min_ratio;
+        const float bottom = viewport.LowerRightCorner.Y - 11.5f * scaling.Y;
+        right -= irr_driver->getRightHUDShift((int)(bottom - gauge),
+            (int)bottom, (int)(bottom - gauge * 0.5f), (int)(9.5f * scaling.X));
+    }
+
+    drawEnergyMeter(right, (int)(viewport.LowerRightCorner.Y),
                     kart, viewport, scaling);
 
     // First draw the meter (i.e. the background )
     // -------------------------------------------------------------------------
     core::vector2df offset;
-    offset.X = (float)(viewport.LowerRightCorner.X-meter_width) - 24.0f*scaling.X;
+    offset.X = (float)(right-meter_width) - 24.0f*scaling.X;
     offset.Y = viewport.LowerRightCorner.Y-10.0f*scaling.Y;
 
     const core::rect<s32> meter_pos((int)offset.X,
@@ -1287,9 +1326,17 @@ void RaceGUI::drawLap(const AbstractKart* kart,
         pos.UpperLeftCorner.Y = irr_driver->getActualScreenSize().Height*12/100;
     }
     pos.LowerRightCorner.Y  = viewport.LowerRightCorner.Y+20;
-    pos.UpperLeftCorner.X   = viewport.LowerRightCorner.X
-                            - m_lap_width - 10;
-    pos.LowerRightCorner.X  = viewport.LowerRightCorner.X;
+
+    const int icon_width = irr_driver->getActualScreenSize().Height/19;
+    int right = viewport.LowerRightCorner.X;
+    if (right == (int)irr_driver->getActualScreenSize().Width)
+    {
+        right -= irr_driver->getRightHUDShift(pos.UpperLeftCorner.Y,
+            pos.UpperLeftCorner.Y + std::max(icon_width, m_font_height),
+            pos.UpperLeftCorner.Y, 10);
+    }
+    pos.UpperLeftCorner.X   = right - m_lap_width - 10;
+    pos.LowerRightCorner.X  = right;
 
     // Draw CTF / soccer scores with red score - blue score (score limit)
     CaptureTheFlag* ctf = dynamic_cast<CaptureTheFlag*>(World::getWorld());
@@ -1305,10 +1352,9 @@ void RaceGUI::drawLap(const AbstractKart* kart,
         RaceManager::get()->getMaxGoal() : ctf ? hit_capture_limit : -1;
     if (!ctf && ffa && hit_capture_limit != -1)
     {
-        int icon_width = irr_driver->getActualScreenSize().Height/19;
-        core::rect<s32> indicator_pos(viewport.LowerRightCorner.X - (icon_width+10),
+        core::rect<s32> indicator_pos(right - (icon_width+10),
                                     pos.UpperLeftCorner.Y,
-                                    viewport.LowerRightCorner.X - 10,
+                                    right - 10,
                                     pos.UpperLeftCorner.Y + icon_width);
         core::rect<s32> source_rect(core::position2d<s32>(0,0),
                                                 m_champion->getSize());
@@ -1339,10 +1385,9 @@ void RaceGUI::drawLap(const AbstractKart* kart,
                 + StringUtils::toWString(blue_score) + L"00" // space between score and score limit (=width of two 0)
                 + StringUtils::toWString(score_limit)).c_str());
             pos.UpperLeftCorner.X -= d.Width / 2;
-            int icon_width = irr_driver->getActualScreenSize().Height/19;
-            core::rect<s32> indicator_pos(viewport.LowerRightCorner.X - (icon_width+10),
+            core::rect<s32> indicator_pos(right - (icon_width+10),
                                         pos.UpperLeftCorner.Y,
-                                        viewport.LowerRightCorner.X - 10,
+                                        right - 10,
                                         pos.UpperLeftCorner.Y + icon_width);
             core::rect<s32> source_rect(core::position2d<s32>(0,0),
                                                     m_champion->getSize());
@@ -1386,10 +1431,9 @@ void RaceGUI::drawLap(const AbstractKart* kart,
     // Display lap flag
 
 
-    int icon_width = irr_driver->getActualScreenSize().Height/19;
-    core::rect<s32> indicator_pos(viewport.LowerRightCorner.X - (icon_width+10),
+    core::rect<s32> indicator_pos(right - (icon_width+10),
                                   pos.UpperLeftCorner.Y,
-                                  viewport.LowerRightCorner.X - 10,
+                                  right - 10,
                                   pos.UpperLeftCorner.Y + icon_width);
     core::rect<s32> source_rect(core::position2d<s32>(0,0),
                                                m_lap_flag->getSize());

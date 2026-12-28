@@ -2123,6 +2123,11 @@ void IrrDriver::displayStoryModeTimer()
 
     core::rect<s32> position(screen_width - dist_from_right, screen_height*2/100,
                              screen_width                  , screen_height*6/100);
+    // Move together with the race timer next to it
+    position -= core::vector2d<s32>(getRightHUDShift(
+        position.UpperLeftCorner.Y,
+        position.UpperLeftCorner.Y + (int)area.Height,
+        position.UpperLeftCorner.Y + (int)area.Height / 4, 10), 0);
 
     font->setColoredBorder(irr::video::SColor(255, 0, 32, 80));
 
@@ -2255,6 +2260,51 @@ int IrrDriver::getRightCutoutInset(int y0, int y1, int fallback)
     return fallback;
 #endif
 }   // getRightCutoutInset
+
+// --------------------------------------------------------------------------------------------
+/** Returns how far a HUD element at the right edge of the screen has to move to
+ *  the left so that no display cutout or rounded screen corner covers it. The
+ *  margin the element has anyway is used up first, so it only moves by what is
+ *  missing, and it never moves on a screen without padding at the right side.
+ *  \param y0 First row of the element.
+ *  \param y1 Last row of the element.
+ *  \param y_edge The row closest to the top or bottom of the screen in which
+ *         the element reaches its right end. The empty space above digits or
+ *         a round shape can be inside the rounded corner.
+ *  \param margin Distance of the element from the right edge. */
+int IrrDriver::getRightHUDShift(int y0, int y1, int y_edge, int margin)
+{
+#if defined(ANDROID) || defined(IOS_STK)
+    const int padding = m_device->getRightPadding();
+    if (padding <= 0)
+        return 0;
+
+    const int screen_h = (int)m_actual_screen_size.Height;
+    // Without cutout rects (old OS) only the middle of the edge is expected to
+    // be covered: the notch of an iPhone takes up to 56% of it
+    const bool in_middle = y0 < screen_h * 4 / 5 && y1 > screen_h / 5;
+    int inset = getRightCutoutInset(y0, y1, in_middle ? padding : 0);
+
+#ifdef IOS_STK
+    // iOS doesn't tell the radius of the screen corners, but on iPhones the
+    // padding in landscape is about the same (0 to 6 points larger), up to 15%
+    // of the height. It is larger on iPhone Duo, where only the camera needs
+    // it: the upper corner next to it is almost square
+    const int from_corner = std::max(0, std::min(y_edge, screen_h - y_edge));
+    if (padding < screen_h * 4 / 25 && from_corner < padding)
+    {
+        const float r = (float)padding;
+        const float dy = r - (float)from_corner;
+        inset = std::max(inset, (int)ceilf(r - sqrtf(r * r - dy * dy)));
+    }
+#endif
+    // Keep a tiny gap, so nothing touches the cutout
+    const int gap = inset > 0 ? 2 : 0;
+    return std::max(0, inset + gap - margin);
+#else
+    return 0;
+#endif
+}   // getRightHUDShift
 
 // --------------------------------------------------------------------------------------------
 void IrrDriver::handleWindowResize()
