@@ -224,31 +224,35 @@ void RaceGUIMultitouch::createRaceGUI()
     const float margin_small = 0.075f * h * small_scale;
     const float col_small_size = btn_small_size + margin_small;
 
-    // The safe area padding is the fallback when the platform doesn't report
-    // the display cutout rects (old OS). With rects only the controls whose
-    // rows overlap a cutout move away from it: a camera hole at the top in
-    // landscape doesn't push the steering wheel at the bottom as far as the
-    // whole padding did.
-    const int left_fallback = irr_driver->getDevice()->getLeftPadding();
-    const int right_fallback = irr_driver->getDevice()->getRightPadding();
     float steering_wheel_margin = 0.6f * margin;
     float steering_wheel_y = h - steering_wheel_margin - btn2_size;
     float steering_accel_margin = margin;
     float steering_accel_y = h - steering_accel_margin - btn2_size;
 
+    // The controls move away from a display cutout or a rounded screen corner
+    // by what their own margin doesn't cover already: a camera hole at the top
+    // in landscape doesn't push the steering wheel at the bottom as far as
+    // the whole padding did. The wheel is round and reaches its end at the
+    // edge at its middle row, the other controls at their bottom row.
     const int col_top = int(h - 2 * col_size);
-    const int col_left = irr_driver->getLeftCutoutInset(col_top, h,
-        left_fallback);
-    const int col_right = irr_driver->getRightCutoutInset(col_top, h,
-        right_fallback);
-    const int wheel_left = irr_driver->getLeftCutoutInset(int(steering_wheel_y),
-        int(steering_wheel_y + btn2_size), left_fallback);
-    const int accel_left = irr_driver->getLeftCutoutInset(int(steering_accel_y),
-        int(steering_accel_y + btn2_size), left_fallback);
-    const int wheel_right = irr_driver->getRightCutoutInset(int(steering_wheel_y),
-        int(steering_wheel_y + btn2_size), right_fallback);
-    const int accel_right = irr_driver->getRightCutoutInset(int(steering_accel_y),
-        int(steering_accel_y + btn2_size), right_fallback);
+    const int col_y_edge = int(h - margin);
+    const int col_left = irr_driver->getHUDShift(false, col_top, h,
+        col_y_edge, int(margin));
+    const int col_right = irr_driver->getHUDShift(true, col_top, h,
+        col_y_edge, int(margin));
+    const int wheel_top = int(steering_wheel_y);
+    const int wheel_bottom = int(steering_wheel_y + btn2_size);
+    const int wheel_y_edge = int(steering_wheel_y + btn2_size / 2);
+    const int wheel_left = irr_driver->getHUDShift(false, wheel_top,
+        wheel_bottom, wheel_y_edge, int(steering_wheel_margin));
+    const int accel_top = int(steering_accel_y);
+    const int accel_bottom = int(steering_accel_y + btn2_size);
+    const int accel_left = irr_driver->getHUDShift(false, accel_top,
+        accel_bottom, accel_bottom, int(steering_accel_margin));
+    const int wheel_right = irr_driver->getHUDShift(true, wheel_top,
+        wheel_bottom, wheel_y_edge, int(steering_wheel_margin));
+    const int accel_right = irr_driver->getHUDShift(true, accel_top,
+        accel_bottom, accel_bottom, int(steering_accel_margin));
 
     float first_column_x = screen_w - col_right - 2 * col_size;
     float second_column_x = screen_w - col_right - 1 * col_size;

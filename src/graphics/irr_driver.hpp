@@ -148,7 +148,7 @@ public:
      *  no cutout rects (old OS), so the whole side padding is kept then. */
     int getLeftCutoutInset(int y0, int y1, int fallback);
     int getRightCutoutInset(int y0, int y1, int fallback);
-    int getRightHUDShift(int y0, int y1, int y_edge, int margin);
+    int getHUDShift(bool right, int y0, int y1, int y_edge, int margin);
 
 
 

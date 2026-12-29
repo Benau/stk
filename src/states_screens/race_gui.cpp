@@ -478,7 +478,7 @@ void RaceGUI::drawGlobalTimer()
         pos += core::vector2d<s32>(0, irr_driver->getActualScreenSize().Height - irr_driver->getSplitscreenWindow(0).getHeight());
     }
     // The digits have some empty space above them
-    pos -= core::vector2d<s32>(irr_driver->getRightHUDShift(
+    pos -= core::vector2d<s32>(irr_driver->getHUDShift(true,
         pos.UpperLeftCorner.Y, pos.UpperLeftCorner.Y + m_font_height,
         pos.UpperLeftCorner.Y + m_font_height / 4, 10), 0);
 
@@ -554,7 +554,7 @@ void RaceGUI::drawLiveDifference()
                         irr_driver->getActualScreenSize().Height*7/100,
                         irr_driver->getActualScreenSize().Width,
                         irr_driver->getActualScreenSize().Height*11/100);
-    pos -= core::vector2d<s32>(irr_driver->getRightHUDShift(
+    pos -= core::vector2d<s32>(irr_driver->getHUDShift(true,
         pos.UpperLeftCorner.Y, pos.UpperLeftCorner.Y + m_font_height,
         pos.UpperLeftCorner.Y + m_font_height / 4, 10), 0);
 
@@ -608,7 +608,7 @@ void RaceGUI::drawGlobalMiniMap()
                 (int)(m_map_height * size.getZ() / longer_side);
             const int screen_h = irr_driver->getActualScreenSize().Height;
             const int y_edge = top < screen_h - lower_y ? top : lower_y;
-            map_left -= irr_driver->getRightHUDShift(top, lower_y, y_edge,
+            map_left -= irr_driver->getHUDShift(true, top, lower_y, y_edge,
                 (int)irr_driver->getActualScreenSize().Width - right);
         }
     }
@@ -1055,7 +1055,7 @@ void RaceGUI::drawSpeedEnergyRank(const AbstractKart* kart,
         // round, so it reaches its right end only above its lower half
         const float gauge = 94.0f * min_ratio;
         const float bottom = viewport.LowerRightCorner.Y - 11.5f * scaling.Y;
-        right -= irr_driver->getRightHUDShift((int)(bottom - gauge),
+        right -= irr_driver->getHUDShift(true, (int)(bottom - gauge),
             (int)bottom, (int)(bottom - gauge * 0.5f), (int)(9.5f * scaling.X));
     }
 
@@ -1331,7 +1331,7 @@ void RaceGUI::drawLap(const AbstractKart* kart,
     int right = viewport.LowerRightCorner.X;
     if (right == (int)irr_driver->getActualScreenSize().Width)
     {
-        right -= irr_driver->getRightHUDShift(pos.UpperLeftCorner.Y,
+        right -= irr_driver->getHUDShift(true, pos.UpperLeftCorner.Y,
             pos.UpperLeftCorner.Y + std::max(icon_width, m_font_height),
             pos.UpperLeftCorner.Y, 10);
     }

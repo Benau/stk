@@ -793,11 +793,9 @@ void RaceGUIBase::drawGlobalPlayerIcons(int bottom_margin)
     int x_base = 10;
     int y_base = 25;
     unsigned int y_space = irr_driver->getActualScreenSize().Height - bottom_margin - y_base;
-    x_base += irr_driver->getLeftCutoutInset(y_base,
-        irr_driver->getActualScreenSize().Height - bottom_margin,
-        irr_driver->getDevice()->getLeftPadding());
+    const bool empty_space = RaceManager::get()->getIfEmptyScreenSpaceExists();
     // Special case : when 3 players play, use 4th window to display such stuff
-    if (RaceManager::get()->getIfEmptyScreenSpaceExists())
+    if (empty_space)
     {
         irr::core::recti Last_Space = irr_driver->getSplitscreenWindow(RaceManager::get()->getNumLocalPlayers());
         x_base = Last_Space.UpperLeftCorner.X;
@@ -834,6 +832,20 @@ void RaceGUIBase::drawGlobalPlayerIcons(int bottom_margin)
 
     // Icon width for the AI karts
     int ICON_WIDTH = ICON_PLAYER_WIDTH * 5 / 6;
+
+    if (!empty_space)
+    {
+        // The icons are at the top left corner of the screen. When not all
+        // karts fit, the "Top N" text above the first icon is closer to the
+        // corner than the icons, so it decides how far the column has to
+        // move away from a cutout or rounded corner.
+        const int num_icons = World::getWorld()->getNumKarts() - sta;
+        const int y_edge = num_icons * (ICON_PLAYER_WIDTH + 2) > (int)y_space + 2
+            ? y_base - 22 : y_base;
+        x_base += irr_driver->getHUDShift(false, y_base,
+            irr_driver->getActualScreenSize().Height - bottom_margin,
+            y_edge, 10);
+    }
 
     WorldWithRank* world = dynamic_cast<WorldWithRank*>(World::getWorld());
 

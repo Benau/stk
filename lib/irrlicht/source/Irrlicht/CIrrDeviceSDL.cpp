@@ -1722,6 +1722,11 @@ const std::vector<core::recti>& CIrrDeviceSDL::getCutoutRects()
 	// Scaled when read, like the padding: at creation the video driver does
 	// not exist yet so the native scale is not known then
 	CutoutRects.clear();
+#ifdef ANDROID
+	// In split screen the paddings are 0, so there are no cutouts either
+	if (Android_disablePadding() != 0)
+		return CutoutRects;
+#endif
 	const f32 scale_x = getNativeScaleX();
 	const f32 scale_y = getNativeScaleY();
 	for (const core::rectf& r : CutoutRectsRaw)
