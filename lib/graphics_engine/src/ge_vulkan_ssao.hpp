@@ -95,6 +95,9 @@ private:
     VkPipeline m_blur_pipeline;
 
     VkPipeline m_upsample_pipeline;
+
+    // The lighting has the surfel GI (GERayTracingConfig::m_gi_ao_radius)
+    bool m_surfel_gi;
     // ------------------------------------------------------------------------
     void createDescriptors(GEVulkanAttachmentTexture* depth,
                            GEVulkanAttachmentTexture* normal);
@@ -121,6 +124,10 @@ public:
     virtual bool render(VkCommandBuffer cmd,
                         const std::vector<std::pair<GEVulkanDrawCall*,
                         GEVulkanCamera*> >& p);
+    // ------------------------------------------------------------------------
+    // Before render, the surfels of the lighting give the radius of the
+    // occlusion if GERayTracingConfig::m_gi_ao_radius
+    void setSurfelGI(bool surfel_gi)               { m_surfel_gi = surfel_gi; }
     // ------------------------------------------------------------------------
     // Sampled by the lighting pass in general layout
     VkImageView getImageView() const;

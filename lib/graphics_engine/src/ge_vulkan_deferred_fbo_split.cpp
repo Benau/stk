@@ -955,7 +955,10 @@ void GEVulkanDeferredFBOSplit::render(VkCommandBuffer cmd,
     // And the ambient occlusion which the lighting pass samples (compute
     // shaders only)
     if (m_ssao)
+    {
+        m_ssao->setSurfelGI(hasSurfelGI());
         m_ssao->render(cmd, p);
+    }
     // And the visibility of the ray traced shadows (the sun)
     if (m_rt_shadow)
         m_rt_shadow->render(cmd, p);
