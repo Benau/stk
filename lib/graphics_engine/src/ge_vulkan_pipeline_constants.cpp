@@ -38,6 +38,11 @@ GEVulkanPipelineConstants::GEVulkanPipelineConstants(GEVulkanDriver* vk,
             c.m_rt_shadow_scale = split->getRTShadowScale();
             c.m_god_rays = split->hasGodRays();
             c.m_surfel_gi = split->hasSurfelGI();
+            if (c.m_surfel_gi)
+            {
+                c.m_gi_debug_view =
+                    getGEConfig()->m_ray_tracing.m_gi_debug_view;
+            }
             c.m_solid_reflection_image = split->hasSolidReflection();
             c.m_stochastic_reflection = split->hasStochasticReflection();
         }
