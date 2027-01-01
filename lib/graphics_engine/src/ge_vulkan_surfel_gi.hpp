@@ -26,7 +26,9 @@ class GEVulkanAttachmentTexture;
 //    cells of the grid
 // 3. surfel_gi_trace.comp: a few rays per surfel in the static scene, which
 //    update the irradiance of the surfel
-// 4. surfel_gi_apply.comp: the irradiance of every pixel from the surfels of
+// 4. surfel_gi_probe.comp: the ambient cube of the surfels of every cell of
+//    the grid, for the pixels which the surfels don't cover
+// 5. surfel_gi_apply.comp: the irradiance of every pixel from the surfels of
 //    its cell (the output image), and new surfels where the static scene is
 //    not covered. With the frame cache (GERayTracingConfig::m_gi_frame_cache)
 //    a pixel reuses the irradiance of the last frame if its surface is still
@@ -69,6 +71,15 @@ private:
         float m_samples;
     };
     static_assert(sizeof(Surfel) == 48, "Surfel is 48 bytes in the shaders");
+
+    // Same as SurfelProbe of utils/surfel_gi.glsl (std430)
+    struct SurfelProbe
+    {
+        int32_t m_key[4];
+        float m_faces[6][4];
+    };
+    static_assert(sizeof(SurfelProbe) == 112,
+        "SurfelProbe is 112 bytes in the shaders");
 
     // Same as SurfelPushConstants of utils/surfel_gi.glsl
     struct SurfelPushConstants
@@ -147,6 +158,9 @@ private:
         // in the frame in TRACE_LIST_COUNT lists, every one with its indirect
         // dispatch and its count (see u_trace_lists of utils/surfel_gi.glsl)
         BI_TRACE_LIST,
+        // The ambient cube of the surfels of every cell, for the pixels which
+        // the surfels don't cover (see SurfelProbe of utils/surfel_gi.glsl)
+        BI_PROBE,
         BI_COUNT
     };
 
@@ -167,8 +181,8 @@ private:
     std::array<GEVulkanAttachmentTexture*, 2> m_history;
 
     // Binding 0 is the depth and 1 is the normal of the g-buffer (combined
-    // image samplers), 2 is the output, 3 to 11 the buffers, 12 the history
-    // which is read and 13 the one which is written
+    // image samplers), 2 is the output, 3 to 12 the buffers, 13 the history
+    // which is read and 14 the one which is written
     VkDescriptorSetLayout m_layout;
 
     VkDescriptorPool m_pool;
@@ -202,6 +216,9 @@ private:
         PI_CLEAR = 0,
         PI_UPDATE,
         PI_TRACE,
+        // The ambient cube of the surfels of every cell, for the pixels which
+        // the surfels don't cover
+        PI_PROBE,
         PI_APPLY,
         PI_GATHER,
         PI_SPAWN,

@@ -20,6 +20,8 @@ void main()
     {
         u_cell_count[i] = 0u;
         u_cell_spawns[i] = 0u;
+        // No surfel in the cell of the probe of this slot yet
+        u_probes[i].m_key = ivec4(0);
     }
     if (pc.m_reset == 0u || i >= pc.m_surfel_count)
         return;

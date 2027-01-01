@@ -185,7 +185,8 @@ void GEVulkanSurfelGI::createBuffers()
         sizeof(uint32_t) * (4 + m_size.Width * m_size.Height),
         sizeof(uint32_t) * ((m_size.Width + 7) / 8) * ((m_size.Height + 7) / 8),
         sizeof(uint32_t) * (4 * TRACE_LIST_COUNT +
-            TRACE_LIST_COUNT * MAX_SURFELS)
+            TRACE_LIST_COUNT * MAX_SURFELS),
+        sizeof(SurfelProbe) * CELL_COUNT
     }};
     for (unsigned i = 0; i < BI_COUNT; i++)
     {
@@ -389,6 +390,7 @@ void GEVulkanSurfelGI::createPipelines()
     createPipeline("surfel_gi_update.comp", &m_pipelines[PI_UPDATE]);
     createPipeline("surfel_gi_trace.comp", &m_pipelines[PI_TRACE],
         constants.getInfo());
+    createPipeline("surfel_gi_probe.comp", &m_pipelines[PI_PROBE]);
     createPipeline("surfel_gi_apply.comp", &m_pipelines[PI_APPLY]);
     createPipeline("surfel_gi_gather.comp", &m_pipelines[PI_GATHER]);
     createPipeline("surfel_gi_spawn.comp", &m_pipelines[PI_SPAWN]);
@@ -659,7 +661,14 @@ bool GEVulkanSurfelGI::render(VkCommandBuffer cmd,
         vkCmdDispatch(cmd, groups64(pc.m_surfel_count), 1, 1);
     computeToComputeBarrier(cmd, 0);
 
-    // 4. Irradiance of the pixels and new surfels, per viewport
+    // 4. The ambient cube of the surfels of every cell, for the pixels which
+    // the surfels don't cover
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+        m_pipelines[PI_PROBE]);
+    vkCmdDispatch(cmd, groups64(CELL_COUNT), 1, 1);
+    computeToComputeBarrier(cmd, 0);
+
+    // 5. Irradiance of the pixels and new surfels, per viewport
     const bool defer = (pc.m_cache & CACHE_DEFER) != 0;
     for (unsigned v = 0; v < viewport_count; v++)
     {
