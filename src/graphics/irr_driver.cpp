@@ -542,6 +542,7 @@ begin:
 #endif
 
         video::E_DRIVER_TYPE driver_created = video::EDT_NULL;
+        bool dx12 = std::string(UserConfigParams::m_render_driver) == "directx12";
         if (std::string(UserConfigParams::m_render_driver) == "opengl")
         {
 #if defined(USE_GLES2)
@@ -555,17 +556,17 @@ begin:
             driver_created = video::EDT_DIRECT3D9;
         }
         else if (std::string(UserConfigParams::m_render_driver) == "vulkan" ||
-            std::string(UserConfigParams::m_render_driver) == "directx12")
+            dx12)
         {
             driver_created = video::EDT_VULKAN;
 #if defined(WIN32) && !defined(SERVER_ONLY)
-            if (std::string(UserConfigParams::m_render_driver) == "directx12")
+            std::string lib = "vulkan-1.dll";
+            if (dx12)
             {
-                std::string dozen_path = StringUtils::getPath(
-                    CommandLine::getExecName());
-                SDL_setenv("VK_DRIVER_FILES",
-                    (dozen_path + "\\dzn_icd.json").c_str(), 1);
+                lib = StringUtils::getPath(CommandLine::getExecName()) +
+                    "\\vulkan_dzn.dll";
             }
+            SDL_setenv("SDL_VULKAN_LIBRARY", lib.c_str(), 1);
 #endif
 #ifndef SERVER_ONLY
             GE::getGEConfig()->m_texture_compression =

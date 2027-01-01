@@ -18,6 +18,7 @@
 #include "states_screens/dialogs/custom_video_settings.hpp"
 
 #include "config/user_config.hpp"
+#include "io/file_manager.hpp"
 #include "graphics/graphical_presets.hpp"
 #include "guiengine/widgets/check_box_widget.hpp"
 #include "guiengine/widgets/ribbon_widget.hpp"
@@ -26,6 +27,7 @@
 #include "states_screens/state_manager.hpp"
 #include "graphics/central_settings.hpp"
 #include "graphics/irr_driver.hpp"
+#include "utils/command_line.hpp"
 #include "utils/string_utils.hpp"
 #include "utils/translation.hpp"
 
@@ -38,6 +40,12 @@
 #endif
 
 using namespace GUIEngine;
+
+// DirectX 12 is the Vulkan renderer running on top of Mesa Dozen
+static bool isVulkanDriver(const std::string& rd)
+{
+    return rd == "vulkan" || rd == "directx12";
+}   // isVulkanDriver
 using namespace irr;
 using namespace irr::core;
 using namespace irr::gui;
@@ -99,7 +107,7 @@ void CustomVideoSettingsDialog::beforeAddingWidgets()
                       UserConfigParams::m_shadows_resolution == 1024 ? 2 :
                       UserConfigParams::m_shadows_resolution ==  512 ? 1 : 0);
 
-    fillAntiAliasing(std::string(UserConfigParams::m_render_driver) == "vulkan",
+    fillAntiAliasing(isVulkanDriver(UserConfigParams::m_render_driver),
                      UserConfigParams::m_anti_aliasing);
 
     getWidget<CheckBoxWidget>("dynamiclight")->setState(UserConfigParams::m_dynamic_lights);
@@ -109,7 +117,7 @@ void CustomVideoSettingsDialog::beforeAddingWidgets()
     getWidget<CheckBoxWidget>("speedstreaks")->setState(UserConfigParams::m_speed_streaks);
     getWidget<CheckBoxWidget>("glow")->setState(UserConfigParams::m_glow);
     getWidget<CheckBoxWidget>("ssao")->setState(UserConfigParams::m_ssao);
-    const bool vk = std::string(UserConfigParams::m_render_driver) == "vulkan";
+    const bool vk = isVulkanDriver(UserConfigParams::m_render_driver);
     fillReflection("solid_reflection", vk, UserConfigParams::m_solid_reflection);
     fillReflection("water_reflection", vk, UserConfigParams::m_water_reflection);
     getWidget<CheckBoxWidget>("stochastic_reflection")
@@ -136,11 +144,17 @@ void CustomVideoSettingsDialog::beforeAddingWidgets()
     rds->clearLabels();
     rds->addLabel("OpenGL");
     rds->addLabel("Vulkan");
-#ifndef WIN32
-    const int rd_count = 2;
-#else
-    const int rd_count = 3;
+    int rd_count = 2;
+#ifdef WIN32
     rds->addLabel("DirectX9");
+    rd_count++;
+    // Only offered when the Dozen driver is shipped next to the executable
+    if (file_manager->fileExists(StringUtils::getPath(
+        CommandLine::getExecName()) + "\\vulkan_dzn.dll"))
+    {
+        rds->addLabel("DirectX12");
+        rd_count++;
+    }
 #endif
     bool found = false;
     for (int i = 0; i < rd_count; i++)
@@ -273,13 +287,13 @@ GUIEngine::EventPropagation CustomVideoSettingsDialog::processEvent(const std::s
         // The choices of anti-aliasing are the ones of the chosen driver
         SpinnerWidget* aa = getWidget<SpinnerWidget>("anti_aliasing");
         const unsigned aa_value = aa->getValue();
-        fillAntiAliasing(rd == "vulkan", aa_value < m_anti_aliasing_names.size() ?
+        fillAntiAliasing(isVulkanDriver(rd), aa_value < m_anti_aliasing_names.size() ?
             m_anti_aliasing_names[aa_value] : std::string("off"));
         // Same for the levels of the reflections, the choice is kept
-        fillReflection("solid_reflection", rd == "vulkan",
+        fillReflection("solid_reflection", isVulkanDriver(rd),
             getReflectionLevel("solid_reflection",
             UserConfigParams::m_solid_reflection));
-        fillReflection("water_reflection", rd == "vulkan",
+        fillReflection("water_reflection", isVulkanDriver(rd),
             getReflectionLevel("water_reflection",
             UserConfigParams::m_water_reflection));
         updateActivation();
@@ -539,7 +553,7 @@ void CustomVideoSettingsDialog::updateActivation()
 
     // If showing enabled options for a specific renderer has
     // been requested, prioritize that
-    if (m_new_render_driver == "vulkan")
+    if (isVulkanDriver(m_new_render_driver))
     {
         vk = true;
         modern_gl = false;

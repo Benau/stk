@@ -729,7 +729,7 @@ void cmdLineHelp()
     "       --geometry-level=n  Sets the LoD distances. Supported values range from 0 to 5.\n"
     "       --rtt-scale=n       Sets the render resolution as a percentage of the base resolution.\n"
     "                           Only works if dynamic lights are active."
-    "       --render-driver=n   Render driver to use (gl or directx9).\n"
+    "       --render-driver=n   Render driver to use (opengl, vulkan, directx9 or directx12).\n"
     "       --disable-addon-karts Disable loading of addon karts.\n"
     "       --disable-addon-tracks Disable loading of addon tracks.\n"
     "       --dump-official-karts Dump official karts for current stk-assets.\n"
@@ -957,7 +957,8 @@ int handleCmdLinePreliminary()
         }
         else
         {
-            if ((strcmp(UserConfigParams::m_render_driver.c_str(), "vulkan")   == 0 && n >= 4) ||
+            if (((strcmp(UserConfigParams::m_render_driver.c_str(), "vulkan")    == 0 ||
+                  strcmp(UserConfigParams::m_render_driver.c_str(), "directx12") == 0) && n >= 4) ||
                 (strcmp(UserConfigParams::m_render_driver.c_str(), "directx9") == 0 && n >= 3))
             {
                 Log::warn("main", "Some settings of the selected preset (%i) are not "
@@ -965,7 +966,8 @@ int handleCmdLinePreliminary()
             }
 
             // Apply the chosen graphical presets
-            if (strcmp(UserConfigParams::m_render_driver.c_str(), "vulkan") == 0 && n <= 2)
+            if ((strcmp(UserConfigParams::m_render_driver.c_str(), "vulkan") == 0 ||
+                 strcmp(UserConfigParams::m_render_driver.c_str(), "directx12") == 0) && n <= 2)
                 Log::error("main", "The vulkan renderer does not support the very low presets!");
             else if (UserConfigParams::m_force_legacy_device)
                 Log::error("main", "The legacy renderer cannot use any of the gfx presets!");

@@ -2455,7 +2455,9 @@ void RaceResultGUI::displayBenchmarkSummary()
     // but inactive. Only the modern GL renderer has direct correspondance
     // between active parameters and what is actually used.
     // We therefore need to check both the parameter value and the current renderer.
-    bool vk = (std::string(UserConfigParams::m_render_driver) == "vulkan");
+    bool dx12 = (std::string(UserConfigParams::m_render_driver) == "directx12");
+    bool vk = dx12 ||
+        (std::string(UserConfigParams::m_render_driver) == "vulkan");
     bool gl = (std::string(UserConfigParams::m_render_driver) == "opengl");
     bool modern_gl = gl && !UserConfigParams::m_force_legacy_device;
     bool directx = (std::string(UserConfigParams::m_render_driver) == "directx9");
@@ -2489,7 +2491,8 @@ void RaceResultGUI::displayBenchmarkSummary()
                               _("Soft shadows: Disabled");
     info_text[9] = UserConfigParams::m_dof ? _("Depth of field: Enabled") :
                                               _("Depth of field: Disabled");
-    value = vk        ? StringUtils::toWString("Vulkan")    :
+    value = dx12      ? StringUtils::toWString("DirectX 12") :
+            vk        ? StringUtils::toWString("Vulkan")    :
             modern_gl ? _("OpenGL (modern)")                :
             gl        ? _("OpenGL (legacy)")                :
             directx   ? StringUtils::toWString("DirectX 9") : _("Unknown");

@@ -642,7 +642,9 @@ void OptionsScreenVideo::setSSR()
     // (FAST), a higher level of the config is kept for Vulkan. It's called
     // before the device is created too, so the render driver of the config
     // decides
-    const bool vk = std::string(UserConfigParams::m_render_driver) == "vulkan";
+    const bool vk =
+        std::string(UserConfigParams::m_render_driver) == "vulkan" ||
+        std::string(UserConfigParams::m_render_driver) == "directx12";
     const int max_solid = vk ? (int)GE::GSRT_SSR_HIZ400 :
         (int)GE::GSRT_SSR_FAST;
     const int max_displace = vk ? (int)GE::GDRT_SSR_HIZ400 :
